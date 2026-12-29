@@ -281,10 +281,349 @@ function makeStoryApples() {
   });
 }
 
+function createRng(seed) {
+  let s = seed;
+  return () => {
+    s = (s * 16807) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+}
+
+function createFloorTexture() {
+  const size = 512;
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext("2d");
+  const rand = createRng(109);
+  const cx = size / 2;
+  const cy = size / 2;
+
+  const grad = ctx.createRadialGradient(cx, cy, size * 0.06, cx, cy, size * 0.5);
+  grad.addColorStop(0, "#d4b476");
+  grad.addColorStop(0.55, "#c59f5f");
+  grad.addColorStop(0.86, "#ae8849");
+  grad.addColorStop(1, "#8c6936");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  // Packed concentric sweep tracks left by threshing and sweeping the floor.
+  for (let i = 0; i < 42; i++) {
+    const r = size * (0.09 + (i / 42) * 0.39);
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.strokeStyle = i % 2 === 0 ? "rgba(110, 76, 36, 0.14)" : "rgba(242, 214, 148, 0.14)";
+    ctx.lineWidth = 2 + (i % 4) * 1.4;
+    ctx.stroke();
+  }
+
+  // Fine compacted soil grit.
+  for (let i = 0; i < 3600; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const w = 1 + rand() * 2.5;
+    const dark = rand() > 0.45;
+    ctx.fillStyle = dark ? `rgba(92, 62, 28, ${0.08 + rand() * 0.16})` : `rgba(240, 212, 148, ${0.08 + rand() * 0.14})`;
+    ctx.fillRect(x, y, w, w);
+  }
+
+  // Light golden chaff and short straw flecks dusted across the threshing floor.
+  for (let i = 0; i < 1100; i++) {
+    const angle = rand() * Math.PI * 2;
+    const dist = Math.sqrt(rand()) * size * 0.48;
+    const x = cx + Math.cos(angle) * dist;
+    const y = cy + Math.sin(angle) * dist;
+    const len = 4 + rand() * 11;
+    const dir = rand() * Math.PI;
+    const outerBoost = dist > size * 0.3 ? 0.38 : 0.2;
+    ctx.beginPath();
+    ctx.moveTo(x - Math.cos(dir) * len * 0.5, y - Math.sin(dir) * len * 0.5);
+    ctx.lineTo(x + Math.cos(dir) * len * 0.5, y + Math.sin(dir) * len * 0.5);
+    ctx.strokeStyle = rand() > 0.3
+      ? `rgba(228, 192, 102, ${outerBoost + rand() * 0.26})`
+      : `rgba(186, 144, 62, ${outerBoost + rand() * 0.22})`;
+    ctx.lineWidth = 0.8 + rand() * 1.1;
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function createGrainTexture() {
+  const size = 256;
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext("2d");
+  const rand = createRng(311);
+
+  ctx.fillStyle = "#cfa042";
+  ctx.fillRect(0, 0, size, size);
+
+  for (let i = 0; i < 4200; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const rx = 1 + rand() * 2.2;
+    const ry = 0.8 + rand() * 1.4;
+    const v = rand();
+    ctx.fillStyle = v > 0.66
+      ? "rgba(244, 212, 120, 0.72)"
+      : v > 0.3
+        ? "rgba(186, 134, 42, 0.65)"
+        : "rgba(138, 94, 26, 0.45)";
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx, ry, rand() * Math.PI, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(3, 2);
+  return tex;
+}
+
+function createBurlapTexture() {
+  const size = 128;
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#a8875a";
+  ctx.fillRect(0, 0, size, size);
+  for (let i = 0; i < size; i += 4) {
+    ctx.fillStyle = i % 8 === 0 ? "rgba(74, 52, 26, 0.16)" : "rgba(232, 204, 152, 0.12)";
+    ctx.fillRect(0, i, size, 2);
+    ctx.fillRect(i, 0, 2, size);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function makeGrainHeap(radius, height, grainMat, strawMat, rand) {
+  const g = new THREE.Group();
+  const pts = [
+    new THREE.Vector2(radius, 0.0),
+    new THREE.Vector2(radius * 0.88, height * 0.18),
+    new THREE.Vector2(radius * 0.66, height * 0.44),
+    new THREE.Vector2(radius * 0.42, height * 0.72),
+    new THREE.Vector2(radius * 0.2, height * 0.92),
+    new THREE.Vector2(0.001, height),
+  ];
+  const mound = mesh(new THREE.LatheGeometry(pts, 28), grainMat, 0, 0, 0);
+  g.add(mound);
+
+  // Fringe of spilled stalks around the foot of the pile.
+  const stalkGeo = new THREE.BoxGeometry(0.32, 0.014, 0.028);
+  for (let i = 0; i < 26; i++) {
+    const a = (i / 26) * Math.PI * 2 + (rand() - 0.5) * 0.22;
+    const d = radius * (0.9 + rand() * 0.28);
+    const stalk = mesh(stalkGeo, strawMat, Math.cos(a) * d, 0.008, Math.sin(a) * d, false);
+    stalk.rotation.y = a + (rand() - 0.5) * 1.1;
+    stalk.scale.x = 0.7 + rand() * 0.8;
+    g.add(stalk);
+  }
+  return g;
+}
+
+function makeWheatSheaf(scale, grainMat, bandMat) {
+  const g = new THREE.Group();
+  const lower = mesh(new THREE.CylinderGeometry(0.11 * scale, 0.22 * scale, 0.42 * scale, 12), grainMat, 0, 0.21 * scale, 0);
+  const waist = mesh(new THREE.TorusGeometry(0.12 * scale, 0.024 * scale, 6, 16), bandMat, 0, 0.43 * scale, 0);
+  waist.rotation.x = Math.PI / 2;
+  const upper = mesh(new THREE.CylinderGeometry(0.24 * scale, 0.11 * scale, 0.5 * scale, 12), grainMat, 0, 0.66 * scale, 0);
+  const crown = mesh(new THREE.SphereGeometry(0.23 * scale, 10, 8), grainMat, 0, 0.9 * scale, 0);
+  crown.scale.set(1, 0.45, 1);
+  g.add(lower, waist, upper, crown);
+  return g;
+}
+
+function makeThreshingSledge() {
+  // Ancient wooden morag (threshing board) with curved front runners and crossbars.
+  const g = new THREE.Group();
+  const wood = mat(0x744d2a, { roughness: 0.88 });
+  const darkWood = mat(0x4e321a, { roughness: 0.9 });
+  const flint = mat(0x2f2a26, { roughness: 0.65 });
+
+  for (let i = -1; i <= 1; i++) {
+    const z = i * 0.24;
+    const plank = mesh(new THREE.BoxGeometry(1.38, 0.07, 0.2), wood, 0, 0.08, z);
+    const nose = mesh(new THREE.BoxGeometry(0.42, 0.065, 0.195), wood, 0.82, 0.15, z);
+    nose.rotation.z = 0.42;
+    g.add(plank, nose);
+    for (let x = -0.5; x <= 0.5; x += 0.33) {
+      g.add(mesh(new THREE.BoxGeometry(0.06, 0.045, 0.05), flint, x, 0.025, z, false));
+    }
+  }
+  const bar1 = mesh(new THREE.BoxGeometry(0.14, 0.08, 0.78), darkWood, -0.38, 0.14, 0);
+  const bar2 = mesh(new THREE.BoxGeometry(0.14, 0.08, 0.78), darkWood, 0.34, 0.14, 0);
+  const hitch = mesh(new THREE.TorusGeometry(0.09, 0.018, 6, 12), mat(0x52463a, { metalness: 0.4, roughness: 0.5 }), 0.99, 0.23, 0, false);
+  hitch.rotation.y = Math.PI / 2;
+  g.add(bar1, bar2, hitch);
+  return g;
+}
+
+function makeWinnowingFork() {
+  const g = new THREE.Group();
+  const wood = mat(0x7d5530, { roughness: 0.86 });
+  const shaft = mesh(new THREE.CylinderGeometry(0.026, 0.03, 1.85, 8), wood, 0, 0.92, 0);
+  const head = mesh(new THREE.BoxGeometry(0.42, 0.055, 0.05), wood, 0, 1.82, 0);
+  g.add(shaft, head);
+  for (let i = -1.5; i <= 1.5; i += 1) {
+    const tine = mesh(new THREE.CylinderGeometry(0.01, 0.02, 0.38, 6), wood, i * 0.11, 2.0, 0.05);
+    tine.rotation.x = 0.26;
+    g.add(tine);
+  }
+  return g;
+}
+
+function makeGrainSack(scale, burlapMat, ropeMat) {
+  const g = new THREE.Group();
+  const body = mesh(new THREE.SphereGeometry(0.32 * scale, 14, 12), burlapMat, 0, 0.32 * scale, 0);
+  body.scale.set(0.95, 1.12, 0.86);
+  const tie = mesh(new THREE.TorusGeometry(0.11 * scale, 0.022 * scale, 6, 12), ropeMat, 0, 0.63 * scale, 0);
+  tie.rotation.x = Math.PI / 2;
+  const mouth = mesh(new THREE.ConeGeometry(0.14 * scale, 0.16 * scale, 10), burlapMat, 0, 0.7 * scale, 0);
+  mouth.rotation.x = Math.PI;
+  g.add(body, tie, mouth);
+  return g;
+}
+
+function buildThreshingFloor() {
+  // Ancient threshing floor (goren / bei darei) from Bava Metzia 21a-21b.
+  const floorGroup = new THREE.Group();
+  const rand = createRng(404);
+
+  const floorTex = createFloorTexture();
+  const ground = mesh(
+    new THREE.CircleGeometry(6.65, 64),
+    new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.94, metalness: 0.02 }),
+    0,
+    0.255,
+    0,
+    false
+  );
+  ground.rotation.x = -Math.PI / 2;
+  floorGroup.add(ground);
+
+  const grainTex = createGrainTexture();
+  const grainMat = new THREE.MeshStandardMaterial({ map: grainTex, roughness: 0.92, metalness: 0.01 });
+  const strawMat = mat(0xd8b45a, { roughness: 0.9 });
+  const bandMat = mat(0x7c5428, { roughness: 0.92 });
+  const ropeMat = mat(0x8e6b3a, { roughness: 0.9 });
+  const burlapMat = new THREE.MeshStandardMaterial({ map: createBurlapTexture(), roughness: 0.95, metalness: 0.0 });
+
+  // Low dry-stone border ring with open gaps for the carrier/finder paths and low front rim for the camera.
+  const stoneColors = [0xa89474, 0x998465, 0xb5a282, 0x8d795c];
+  const stoneGeo = new THREE.DodecahedronGeometry(0.32, 0);
+  const stoneCount = 46;
+  for (let i = 0; i < stoneCount; i++) {
+    const angle = (i / stoneCount) * Math.PI * 2;
+    const x = Math.cos(angle) * 6.32;
+    const z = Math.sin(angle) * 6.32;
+
+    // Leave entry/exit openings for the carrier and finder.
+    const inEastGap = x > 5.0 && z > -2.3 && z < 0.2;
+    const inWestGap = x < -4.2 && z > -2.1 && z < 2.2;
+    if (inEastGap || inWestGap) continue;
+
+    // Keep the front camera arc low so it never obscures the view.
+    const frontArc = x > -1.0 && z > 2.2;
+    const heightScale = frontArc ? 0.34 + rand() * 0.14 : 0.68 + rand() * 0.45;
+    const stone = mesh(
+      stoneGeo,
+      mat(stoneColors[i % stoneColors.length], { roughness: 0.95 }),
+      x + (rand() - 0.5) * 0.18,
+      GROUND_Y + 0.14 * heightScale,
+      z + (rand() - 0.5) * 0.18
+    );
+    stone.scale.set(1.1 + rand() * 0.45, heightScale, 0.72 + rand() * 0.35);
+    stone.rotation.set(rand() * 0.2, -angle + (rand() - 0.5) * 0.4, rand() * 0.2);
+    floorGroup.add(stone);
+  }
+
+  // Swept ring of loose golden straw around the perimeter, keeping the center clear for apples.
+  const stalkGeo = new THREE.BoxGeometry(0.28, 0.012, 0.024);
+  for (let i = 0; i < 120; i++) {
+    const angle = rand() * Math.PI * 2;
+    const r = 3.05 + rand() * 2.85;
+    const x = Math.cos(angle) * r;
+    const z = Math.sin(angle) * r;
+    // Avoid heavy straw directly on the walking lanes.
+    if (Math.abs(z + 0.25 * x - 0.45) < 0.5 && r < 4.8) continue;
+    const stalk = mesh(stalkGeo, strawMat, x, GROUND_Y + 0.004, z, false);
+    stalk.rotation.y = rand() * Math.PI;
+    stalk.scale.x = 0.55 + rand() * 1.15;
+    floorGroup.add(stalk);
+  }
+
+  // Main gathered wheat heap (back-left) and secondary heap (back-right).
+  const mainHeap = makeGrainHeap(1.58, 1.18, grainMat, strawMat, rand);
+  mainHeap.position.set(-2.35, GROUND_Y, -3.15);
+  floorGroup.add(mainHeap);
+
+  const sideHeap = makeGrainHeap(1.08, 0.76, grainMat, strawMat, rand);
+  sideHeap.position.set(3.25, GROUND_Y, -3.25);
+  floorGroup.add(sideHeap);
+
+  // Winnowing fork (mizreh) leaning against the main grain heap.
+  const fork = makeWinnowingFork();
+  fork.position.set(-0.92, GROUND_Y, -2.85);
+  fork.rotation.set(0.16, -0.32, 0.56);
+  floorGroup.add(fork);
+
+  // Tied wheat sheaves stacked along the back edge.
+  const sheafSpots = [
+    [-4.35, -2.55, 0.95, 0.2, 0.14],
+    [-3.95, -3.05, 1.05, 0.65, -0.18],
+    [-0.25, -4.55, 1.0, 0.4, 0.12],
+    [0.28, -4.38, 0.92, 1.2, -0.15],
+    [1.45, -4.55, 0.98, 0.9, 0.1],
+    [4.65, -2.65, 0.96, 1.8, -0.12],
+    [4.48, -3.28, 1.04, 0.4, 0.16],
+  ];
+  sheafSpots.forEach(([x, z, s, ry, rz]) => {
+    const sheaf = makeWheatSheaf(s, grainMat, bandMat);
+    sheaf.position.set(x, GROUND_Y, z);
+    sheaf.rotation.set(rz * 0.6, ry, rz);
+    floorGroup.add(sheaf);
+  });
+
+  // Wooden threshing sledge (morag) resting behind the central action area.
+  const sledge = makeThreshingSledge();
+  sledge.position.set(0.22, GROUND_Y, -3.35);
+  sledge.rotation.y = 0.32;
+  floorGroup.add(sledge);
+
+  // Filled burlap grain sacks grouped beside the heaps.
+  const sack1 = makeGrainSack(1.0, burlapMat, ropeMat);
+  sack1.position.set(1.62, GROUND_Y, -3.82);
+  floorGroup.add(sack1);
+
+  const sack2 = makeGrainSack(0.86, burlapMat, ropeMat);
+  sack2.position.set(2.18, GROUND_Y, -3.62);
+  sack2.rotation.z = -0.18;
+  floorGroup.add(sack2);
+
+  const sack3 = makeGrainSack(0.92, burlapMat, ropeMat);
+  sack3.position.set(-3.75, GROUND_Y, -2.05);
+  sack3.rotation.z = 0.14;
+  floorGroup.add(sack3);
+
+  return floorGroup;
+}
+
 function buildWorld() {
   scene = new THREE.Scene();
   scene.background = new THREE.Color(0xc9955a);
-  scene.fog = new THREE.Fog(0xc9955a, 16, 30);
+  scene.fog = new THREE.Fog(0xc9955a, 18, 34);
 
   scene.add(new THREE.HemisphereLight(0xffe2b0, 0x6a4a28, 0.95));
   const sun = new THREE.DirectionalLight(0xffd7a0, 1.45);
@@ -306,9 +645,7 @@ function buildWorld() {
   const rim = mesh(new THREE.TorusGeometry(7.35, 0.12, 10, 80), mat(0xb08a45, { metalness: 0.45, roughness: 0.4 }), 0, 0.18, 0, false);
   rim.rotation.x = Math.PI / 2;
   const earth = mesh(new THREE.CylinderGeometry(7.15, 7.15, 0.18, 64), mat(0x8a6a3c, { roughness: 0.95 }), 0, 0.16, 0, false);
-  const ground = mesh(new THREE.CircleGeometry(6.6, 64), mat(0xc2a066, { roughness: 0.92 }), 0, 0.255, 0, false);
-  ground.rotation.x = -Math.PI / 2;
-  scene.add(base, rim, earth, ground);
+  scene.add(base, rim, earth, buildThreshingFloor());
 
   actors.idleGroup = scatterIdleApples();
   scene.add(actors.idleGroup);
@@ -614,7 +951,7 @@ function init() {
   renderer.toneMappingExposure = 1.08;
 
   camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 50);
-  camera.position.set(3.55, 2.75, 5.05);
+  camera.position.set(3.95, 3.35, 6.25);
   buildWorld();
 
   controls = new OrbitControls(camera, canvas);
@@ -622,7 +959,7 @@ function init() {
   controls.maxPolarAngle = Math.PI * 0.48;
   controls.minDistance = 2.4;
   controls.maxDistance = 14;
-  controls.target.set(1.45, 0.52, 0.42);
+  controls.target.set(0.85, 0.55, -0.35);
 
   playBtn.addEventListener("click", startStory);
   repeatBtn.addEventListener("click", toggleRepeat);
