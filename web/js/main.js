@@ -57,55 +57,203 @@ function mesh(geo, material, x, y, z, cast = true) {
   return m;
 }
 
-function applePoints(scale) {
-  const raw = [
-    [0.022, 0.0],
-    [0.078, 0.02],
-    [0.148, 0.08],
-    [0.186, 0.18],
-    [0.178, 0.30],
-    [0.148, 0.40],
-    [0.102, 0.465],
-    [0.052, 0.495],
-    [0.026, 0.458],
-    [0.016, 0.422],
-  ];
-  return raw.map(([x, y]) => new THREE.Vector2(x * scale, y * scale));
+const appleSkinCache = new Map();
+let sharedAppleBodyGeo = null;
+let sharedAppleStemGeo = null;
+let sharedAppleLeafGeo = null;
+let sharedAppleCalyxGeo = null;
+
+function createAppleSkinTexture(hexColor) {
+  if (appleSkinCache.has(hexColor)) return appleSkinCache.get(hexColor);
+
+  const base = new THREE.Color(hexColor);
+  const dark = base.clone().multiplyScalar(0.62);
+  const bright = base.clone().lerp(new THREE.Color(0xf4d26a), 0.34);
+  const blush = base.clone().lerp(new THREE.Color(hexColor === 0x6f9a32 || hexColor === 0x8fb83a || hexColor === 0x5e8a28 ? 0xecd96a : 0xf0aa42), 0.52);
+
+  const w = 256;
+  const h = 128;
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext("2d");
+  const rand = createRng((hexColor & 0x7fff) + 73);
+
+  // Vertical gradient: darker calyx basin (bottom) -> bright mid-cheek -> russet/deep stem cavity (top).
+  // Note: LatheGeometry V runs 0 (bottom dimple) -> 1 (top stem cavity).
+  const vGrad = ctx.createLinearGradient(0, h, 0, 0);
+  vGrad.addColorStop(0.0, "#" + dark.getHexString());
+  vGrad.addColorStop(0.18, "#" + base.getHexString());
+  vGrad.addColorStop(0.55, "#" + bright.getHexString());
+  vGrad.addColorStop(0.84, "#" + base.getHexString());
+  vGrad.addColorStop(1.0, "#7f6330");
+  ctx.fillStyle = vGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Soft warm sunlit blush patch on one side of the apple.
+  const bx = w * (0.28 + rand() * 0.44);
+  const by = h * 0.46;
+  const bGrad = ctx.createRadialGradient(bx, by, 6, bx, by, 58);
+  bGrad.addColorStop(0, `rgba(${Math.round(blush.r * 255)}, ${Math.round(blush.g * 255)}, ${Math.round(blush.b * 255)}, 0.55)`);
+  bGrad.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = bGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Natural vertical apple skin striations.
+  for (let i = 0; i < 65; i++) {
+    const x = rand() * w;
+    const sw = 1 + rand() * 3.5;
+    const isLight = rand() > 0.48;
+    const col = isLight ? bright : dark;
+    ctx.fillStyle = `rgba(${Math.round(col.r * 255)}, ${Math.round(col.g * 255)}, ${Math.round(col.b * 255)}, ${0.08 + rand() * 0.16})`;
+    ctx.fillRect(x, h * 0.08, sw, h * 0.84);
+  }
+
+  // Subtle pale lenticel speckles typical of crisp apple skin.
+  for (let i = 0; i < 190; i++) {
+    const x = rand() * w;
+    const y = h * (0.14 + rand() * 0.72);
+    const r = 0.6 + rand() * 1.1;
+    ctx.fillStyle = `rgba(248, 232, 178, ${0.18 + rand() * 0.25})`;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.anisotropy = 2;
+  appleSkinCache.set(hexColor, tex);
+  return tex;
+}
+
+function getAppleGeometries() {
+  if (sharedAppleBodyGeo) {
+    return {
+      body: sharedAppleBodyGeo,
+      stem: sharedAppleStemGeo,
+      leaf: sharedAppleLeafGeo,
+      calyx: sharedAppleCalyxGeo,
+    };
+  }
+
+  // Classic wider-than-tall apple silhouette with bottom calyx basin and recessed top stem cavity.
+  const profile = [
+    [0.008, 0.036],
+    [0.038, 0.022],
+    [0.078, 0.0],
+    [0.128, 0.024],
+    [0.168, 0.075],
+    [0.194, 0.145],
+    [0.205, 0.215],
+    [0.192, 0.278],
+    [0.156, 0.322],
+    [0.102, 0.342],
+    [0.058, 0.322],
+    [0.032, 0.285],
+    [0.008, 0.256],
+  ].map(([x, y]) => new THREE.Vector2(x, y));
+
+  const body = new THREE.LatheGeometry(profile, 28);
+  // Subtle natural 5-lobe apple contour around cheeks and shoulders.
+  const pos = body.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const r = Math.hypot(x, z);
+    if (r > 0.04) {
+      const theta = Math.atan2(z, x);
+      const lobeFactor = Math.sin(Math.min(1, y / 0.34) * Math.PI);
+      const mul = 1 + Math.cos(theta * 5) * 0.032 * lobeFactor;
+      pos.setX(i, x * mul);
+      pos.setZ(i, z * mul);
+    }
+  }
+  body.computeVertexNormals();
+
+  // Gently curved woody stem rising out of the recessed cavity.
+  const stemCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.0, 0.248, 0.0),
+    new THREE.Vector3(0.008, 0.325, 0.004),
+    new THREE.Vector3(0.032, 0.398, -0.004),
+    new THREE.Vector3(0.058, 0.448, 0.002),
+  ]);
+  const stem = new THREE.TubeGeometry(stemCurve, 10, 0.0135, 7, false);
+
+  // Sculpted curved apple leaf with pointed tip.
+  const leafShape = new THREE.Shape();
+  leafShape.moveTo(0, 0);
+  leafShape.quadraticCurveTo(0.075, 0.055, 0.165, 0.01);
+  leafShape.quadraticCurveTo(0.195, 0.0, 0.215, 0.0);
+  leafShape.quadraticCurveTo(0.195, 0.0, 0.165, -0.01);
+  leafShape.quadraticCurveTo(0.075, -0.055, 0, 0);
+  const leaf = new THREE.ShapeGeometry(leafShape, 10);
+  const lp = leaf.attributes.position;
+  for (let i = 0; i < lp.count; i++) {
+    const lx = lp.getX(i);
+    const ly = lp.getY(i);
+    // Gentle arch along length and slight V-fold across midrib.
+    const archZ = Math.sin((lx / 0.215) * Math.PI) * 0.028 - Math.abs(ly) * 0.18;
+    lp.setZ(i, archZ);
+  }
+  leaf.rotateX(-Math.PI / 2);
+  leaf.computeVertexNormals();
+
+  // Small 5-pointed blossom-end calyx tucked into the bottom basin.
+  const calyx = new THREE.CylinderGeometry(0.026, 0.012, 0.022, 5);
+
+  sharedAppleBodyGeo = body;
+  sharedAppleStemGeo = stem;
+  sharedAppleLeafGeo = leaf;
+  sharedAppleCalyxGeo = calyx;
+  return { body, stem, leaf, calyx };
 }
 
 function makeApple(color, scale = 1) {
   const g = new THREE.Group();
-  const skin = mat(color, { roughness: 0.34, emissive: color, emissiveIntensity: 0.06 });
-  const body = mesh(new THREE.LatheGeometry(applePoints(scale), 18), skin, 0, 0, 0);
-  const blushColor = color === 0x7a9a2e || color === 0x6f8f28 || color === 0xa8b83a || color === 0xd4c04a ? 0xe7d36a : 0xe2b24a;
-  const blush = mesh(
-    new THREE.SphereGeometry(0.07 * scale, 10, 8),
-    mat(blushColor, { roughness: 0.4 }),
-    0.085 * scale,
-    0.24 * scale,
-    0.07 * scale,
+  const geo = getAppleGeometries();
+
+  const skin = new THREE.MeshStandardMaterial({
+    map: createAppleSkinTexture(color),
+    roughness: 0.26,
+    metalness: 0.02,
+    emissive: color,
+    emissiveIntensity: 0.04,
+  });
+  const body = mesh(geo.body, skin, 0, 0, 0);
+
+  const calyx = mesh(
+    geo.calyx,
+    mat(0x3a2b1c, { roughness: 0.92 }),
+    0,
+    0.032,
+    0,
     false
   );
-  blush.scale.set(1.05, 0.9, 0.42);
+
   const stem = mesh(
-    new THREE.CylinderGeometry(0.012 * scale, 0.02 * scale, 0.18 * scale, 6),
-    mat(0x4a2e18, { roughness: 0.72 }),
-    0.004 * scale,
-    0.50 * scale,
+    geo.stem,
+    mat(0x4b2f18, { roughness: 0.85 }),
+    0,
+    0,
     0
   );
-  stem.rotation.z = 0.18;
+
   const leaf = mesh(
-    new THREE.SphereGeometry(0.07 * scale, 8, 6),
-    mat(0x3f7d32, { roughness: 0.68 }),
-    0.075 * scale,
-    0.55 * scale,
-    0.01 * scale
+    geo.leaf,
+    mat(0x3e7d2b, { roughness: 0.6, side: THREE.DoubleSide }),
+    0.022,
+    0.365,
+    0.0
   );
-  leaf.scale.set(1.9, 0.2, 0.7);
-  leaf.rotation.z = -0.55;
-  g.add(body, blush, stem, leaf);
-  g.userData.radius = 0.2 * scale;
+  leaf.rotation.set(0.18, 0.25, -0.32);
+
+  g.add(body, calyx, stem, leaf);
+  g.scale.setScalar(scale);
+  g.userData.baseScale = scale;
+  g.userData.radius = 0.205 * scale;
   return g;
 }
 
@@ -664,7 +812,7 @@ function buildWorld() {
 function setIdleApples(visible, scale = 1) {
   actors.idleGroup.visible = visible;
   idleApples.forEach((apple) => {
-    apple.scale.setScalar(scale);
+    apple.scale.setScalar((apple.userData.baseScale ?? 1) * scale);
   });
 }
 
@@ -701,7 +849,7 @@ function resetStory() {
   resetArms(actors.finder);
   storyApples.forEach((apple) => {
     apple.visible = false;
-    apple.scale.setScalar(1);
+    apple.scale.setScalar(apple.userData.baseScale ?? 1);
   });
 }
 
