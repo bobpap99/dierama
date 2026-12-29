@@ -1,0 +1,14 @@
+# Build outputs & binaries
+build/
+dist/
+*.exe
+__pycache__/
+*.py[cod]
+
+# Local screenshots & browser profiles
+shots/
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
+desktop.ini

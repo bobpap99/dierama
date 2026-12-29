@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dierama — Scattered apples</title>
+  <link rel="stylesheet" href="./css/style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="app">
+    <canvas id="stage"></canvas>
+
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-kicker">Bava Metzia · בבא מציעא</span>
+        <h1>Scattered apples</h1>
+      </div>
+      <div class="daf">21b.6</div>
+    </header>
+
+    <aside class="caption" id="caption" hidden>
+      <div class="caption-meta">
+        <span>Bava Metzia 21b.6</span>
+      </div>
+      <h2>Paragraph 6</h2>
+      <p class="hebrew" dir="rtl">תָּא שְׁמַע: פֵּירוֹת מְפוּזָּרִין, הָא לָא יָדַע דִּנְפַל מִינֵּיהּ! הָא אָמַר רַב עוּקְבָא בַּר חָמָא: הָכָא בְּמַכְנַשְׁתָּא (דְּבִיזְרֵי) [דְּבֵי דָרֵי] עָסְקִינַן, דַּאֲבֵידָה מִדַּעַת הִיא.</p>
+      <p class="english">The Gemara suggests a proof from the mishna: scattered produce belongs to the finder. But the owner does not know that it fell from him, so this would treat unconscious despair as despair. The Gemara rejects that proof: Rav Ukva bar Ḥama said that here the mishna is dealing with the gathering left on the threshing floor. The owner left it knowingly, so this is a knowing loss, and this clause does not decide the dispute.</p>
+    </aside>
+
+    <div class="playbar">
+      <button type="button" id="playBtn">Play</button>
+    </div>
+
+    <p class="hint">Drag to orbit · Scroll to zoom</p>
+    <div id="error" hidden></div>
+  </div>
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>
