@@ -5,6 +5,7 @@ const canvas = document.getElementById("stage");
 const errorBox = document.getElementById("error");
 const caption = document.getElementById("caption");
 const playBtn = document.getElementById("playBtn");
+const repeatBtn = document.getElementById("repeatBtn");
 
 const GROUND_Y = 0.26;
 const APPLE_COLORS = [0xa51d16, 0x8e1612, 0xb42318, 0x6f9a32, 0x8fb83a, 0xc4b24a, 0xa51d16, 0x5e8a28];
@@ -16,6 +17,7 @@ const tmpHold = new THREE.Vector3();
 
 let renderer, scene, camera, controls;
 let playing = false;
+let repeating = false;
 let paused = false;
 let storyTime = 0;
 let captionShown = false;
@@ -355,6 +357,13 @@ function resetStory() {
   });
 }
 
+function toggleRepeat() {
+  repeating = !repeating;
+  repeatBtn.classList.toggle("active", repeating);
+  repeatBtn.setAttribute("aria-pressed", String(repeating));
+  repeatBtn.textContent = repeating ? "↻ Repeat On" : "↻ Repeat";
+}
+
 function startStory() {
   if (playing) return;
   playing = true;
@@ -540,6 +549,13 @@ function applyStory(s, t) {
     finderHolding = true;
     showCaption();
   } else {
+    if (repeating) {
+      storyTime = 0;
+      captionShown = false;
+      caption.hidden = true;
+      setIdleApples(true, 1);
+      return;
+    }
     resetStory();
     return;
   }
@@ -609,6 +625,7 @@ function init() {
   controls.target.set(1.45, 0.52, 0.42);
 
   playBtn.addEventListener("click", startStory);
+  repeatBtn.addEventListener("click", toggleRepeat);
   resetStory();
 
   const params = new URLSearchParams(location.search);
@@ -631,6 +648,7 @@ function init() {
     state() {
       return {
         playing,
+        repeating,
         paused,
         storyTime,
         captionHidden: caption.hidden,
