@@ -5,6 +5,7 @@ const canvas = document.getElementById("stage");
 const errorBox = document.getElementById("error");
 const caption = document.getElementById("caption");
 const playBtn = document.getElementById("playBtn");
+const pauseBtn = document.getElementById("pauseBtn");
 const repeatBtn = document.getElementById("repeatBtn");
 
 const GROUND_Y = 0.26;
@@ -673,13 +674,23 @@ function resetArms(person) {
   person.userData.armR.rotation.set(0, 0, -0.22);
 }
 
+function updatePauseButton() {
+  pauseBtn.disabled = !playing;
+  pauseBtn.classList.toggle("active", paused && playing);
+  pauseBtn.setAttribute("aria-pressed", String(paused && playing));
+  pauseBtn.textContent = paused && playing ? "Resume" : "Pause";
+  if (playing) playBtn.textContent = paused ? "Paused" : "Playing";
+}
+
 function resetStory() {
   playing = false;
+  paused = false;
   storyTime = 0;
   captionShown = false;
   caption.hidden = true;
   playBtn.disabled = false;
   playBtn.textContent = "Play";
+  updatePauseButton();
   setIdleApples(true, 1);
   actors.carrier.visible = false;
   actors.finder.visible = false;
@@ -701,14 +712,21 @@ function toggleRepeat() {
   repeatBtn.textContent = repeating ? "↻ Repeat On" : "↻ Repeat";
 }
 
+function togglePause() {
+  if (!playing) return;
+  paused = !paused;
+  updatePauseButton();
+}
+
 function startStory() {
   if (playing) return;
   playing = true;
+  paused = false;
   storyTime = 0;
   captionShown = false;
   caption.hidden = true;
   playBtn.disabled = true;
-  playBtn.textContent = "Playing";
+  updatePauseButton();
 }
 
 function showCaption() {
@@ -928,7 +946,7 @@ function updateStory(dt, t) {
   }
 
   if (!paused) storyTime += dt;
-  applyStory(storyTime, t);
+  applyStory(storyTime, paused ? storyTime : t);
 }
 
 function tick() {
@@ -962,11 +980,12 @@ function init() {
   controls.target.set(0.85, 0.55, -0.35);
 
   playBtn.addEventListener("click", startStory);
+  pauseBtn.addEventListener("click", togglePause);
   repeatBtn.addEventListener("click", toggleRepeat);
   resetStory();
 
   const params = new URLSearchParams(location.search);
-  paused = params.get("pause") === "1";
+  const urlPaused = params.get("pause") === "1";
   if (params.get("autoplay") === "1") startStory();
   const startT = Number(params.get("t"));
   if (Number.isFinite(startT) && startT > 0) {
@@ -974,6 +993,8 @@ function init() {
     storyTime = startT;
     updateStory(0, startT);
   }
+  if (urlPaused) paused = true;
+  updatePauseButton();
 
   window.addEventListener("resize", () => {
     camera.aspect = window.innerWidth / window.innerHeight;

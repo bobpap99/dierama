@@ -195,6 +195,7 @@ html, body {
   opacity: 0.72;
 }
 
+#pauseBtn,
 #repeatBtn {
   background: rgba(26, 18, 12, 0.78);
   color: #f3e6c8;
@@ -202,12 +203,17 @@ html, body {
   font-weight: 600;
 }
 
+#pauseBtn.active,
 #repeatBtn.active {
   background: #c9a15a;
   color: #2a1c10;
   border-color: #f3e6c8;
   font-weight: 700;
   box-shadow: 0 0 0 2px rgba(243, 230, 200, 0.45), 0 8px 20px var(--shadow);
+}
+
+#pauseBtn:disabled {
+  opacity: 0.45;
 }
 
 .hint {
@@ -233,6 +239,8 @@ html, body {
   .brand h1 { font-size: 20px; }
   .byline { margin-left: 6px; font-size: 12px; }
   .caption { bottom: 72px; }
+  .playbar { gap: 6px; }
+  .playbar button { min-width: 0; height: 36px; padding: 0 14px; font-size: 14px; }
   .hint { display: none; }
   .hebrew { font-size: 17px; }
 }
