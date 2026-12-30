@@ -4,6 +4,7 @@ import { OrbitControls } from "../vendor/OrbitControls.js";
 const canvas = document.getElementById("stage");
 const errorBox = document.getElementById("error");
 const caption = document.getElementById("caption");
+const thought = document.getElementById("thought");
 const playBtn = document.getElementById("playBtn");
 const pauseBtn = document.getElementById("pauseBtn");
 const repeatBtn = document.getElementById("repeatBtn");
@@ -15,6 +16,7 @@ const clock = new THREE.Clock();
 const tmpA = new THREE.Vector3();
 const tmpB = new THREE.Vector3();
 const tmpHold = new THREE.Vector3();
+const tmpThought = new THREE.Vector3();
 
 let renderer, scene, camera, controls;
 let playing = false;
@@ -22,6 +24,11 @@ let repeating = false;
 let paused = false;
 let storyTime = 0;
 let captionShown = false;
+let camTween = null;
+
+const NORMAL_CAM_POS = new THREE.Vector3(3.95, 3.35, 6.25);
+const NORMAL_CAM_TARGET = new THREE.Vector3(0.85, 0.55, -0.35);
+const TOP_CAM_TARGET = new THREE.Vector3(0.0, 0.35, 0.0);
 
 const idleApples = [];
 const storyApples = [];
@@ -350,27 +357,70 @@ function holdPoint(person, out) {
 
 function scatterIdleApples() {
   const group = new THREE.Group();
-  let s = 21;
-  const rand = () => {
-    s = (s * 16807) % 2147483647;
-    return (s - 1) / 2147483646;
+  // Idle apples sit in a Y.B monogram, readable from the top-down start view.
+  const glyphs = {
+    Y: [
+      "X...X",
+      ".X.X.",
+      "..X..",
+      "..X..",
+      "..X..",
+      "..X..",
+      "..X..",
+    ],
+    B: [
+      "XXXX.",
+      "X...X",
+      "X...X",
+      "XXXX.",
+      "X...X",
+      "X...X",
+      "XXXX.",
+    ],
   };
+  const spacing = 0.43;
+  const rows = 7;
+  const letterWidth = 5;
+  const gap = 0.52;
+  const periodGap = 0.48;
+  const totalWidth = letterWidth * spacing + gap + spacing + periodGap + letterWidth * spacing;
+  const originX = -totalWidth / 2 + 0.08;
+  const originZ = -((rows - 1) * spacing) / 2 - 0.08;
   const spots = [];
-  for (let i = 0; i < 28; i++) {
-    const x = (rand() - 0.5) * 4.2;
-    const z = (rand() - 0.5) * 3.0;
-    if (spots.some((p) => (p.x - x) ** 2 + (p.z - z) ** 2 < 0.2)) {
-      i--;
-      continue;
-    }
-    spots.push({ x, z });
-    const apple = makeApple(APPLE_COLORS[i % APPLE_COLORS.length], 1.18 + rand() * 0.22);
-    apple.position.set(x, GROUND_Y, z);
-    apple.rotation.y = rand() * Math.PI * 2;
-    apple.userData.spin = (rand() - 0.5) * 0.12;
+
+  const addGlyph = (pattern, startX) => {
+    pattern.forEach((row, r) => {
+      [...row].forEach((cell, c) => {
+        if (cell !== "X") return;
+        spots.push({
+          x: startX + c * spacing,
+          z: originZ + r * spacing,
+        });
+      });
+    });
+  };
+
+  addGlyph(glyphs.Y, originX);
+  spots.push({
+    x: originX + letterWidth * spacing + gap,
+    z: originZ + (rows - 1) * spacing,
+  });
+  addGlyph(glyphs.B, originX + letterWidth * spacing + gap + spacing + periodGap);
+
+  const yCount = glyphs.Y.join("").split("X").length - 1;
+  spots.forEach((spot, i) => {
+    const color = i < yCount
+      ? (i % 2 === 0 ? 0xa51d16 : 0xb42318)
+      : i === yCount
+        ? 0xc4b24a
+        : (i % 2 === 0 ? 0x6f9a32 : 0x5e8a28);
+    const apple = makeApple(color, 1.08);
+    apple.position.set(spot.x, GROUND_Y, spot.z);
+    apple.rotation.y = (i * 0.73) % (Math.PI * 2);
+    apple.userData.spin = ((i % 5) - 2) * 0.025;
     group.add(apple);
     idleApples.push(apple);
-  }
+  });
   return group;
 }
 
@@ -645,6 +695,53 @@ function makeGrainSack(scale, burlapMat, ropeMat) {
   return g;
 }
 
+function scatterWheatBed(floorGroup, grainMat, rand, cx, cz, rx, rz, stalks, kernels, ears) {
+  const stalkGeo = new THREE.BoxGeometry(0.52, 0.022, 0.038);
+  const kernelGeo = new THREE.SphereGeometry(0.038, 7, 6);
+  const earGeo = new THREE.CylinderGeometry(0.028, 0.046, 0.28, 7);
+  const awnGeo = new THREE.BoxGeometry(0.16, 0.008, 0.01);
+  const stalkMat = mat(0xf0d27a, { roughness: 0.72 });
+  const darkStalkMat = mat(0xd4ae52, { roughness: 0.8 });
+  const kernelMat = mat(0xe8bc55, { roughness: 0.7 });
+  const earMat = grainMat;
+
+  const place = () => {
+    const a = rand() * Math.PI * 2;
+    const d = Math.sqrt(rand());
+    return [cx + Math.cos(a) * d * rx, cz + Math.sin(a) * d * rz];
+  };
+
+  for (let i = 0; i < stalks; i++) {
+    const [x, z] = place();
+    const stalk = mesh(stalkGeo, rand() > 0.35 ? stalkMat : darkStalkMat, x, GROUND_Y + 0.012, z, true);
+    stalk.rotation.y = rand() * Math.PI;
+    stalk.rotation.z = (rand() - 0.5) * 0.18;
+    stalk.scale.set(0.7 + rand() * 1.15, 1, 0.85 + rand() * 0.55);
+    floorGroup.add(stalk);
+  }
+
+  for (let i = 0; i < kernels; i++) {
+    const [x, z] = place();
+    const kernel = mesh(kernelGeo, kernelMat, x, GROUND_Y + 0.026, z, true);
+    kernel.scale.set(1.2 + rand() * 0.55, 0.58 + rand() * 0.22, 0.75 + rand() * 0.3);
+    kernel.rotation.y = rand() * Math.PI;
+    floorGroup.add(kernel);
+  }
+
+  for (let i = 0; i < ears; i++) {
+    const [x, z] = place();
+    const ear = mesh(earGeo, earMat, x, GROUND_Y + 0.03, z, true);
+    ear.rotation.set(Math.PI / 2 + (rand() - 0.5) * 0.25, rand() * Math.PI, (rand() - 0.5) * 0.35);
+    ear.scale.setScalar(0.9 + rand() * 0.5);
+    floorGroup.add(ear);
+    const awn = mesh(awnGeo, stalkMat, x, GROUND_Y + 0.034, z, false);
+    awn.rotation.copy(ear.rotation);
+    awn.position.x += Math.cos(ear.rotation.y) * 0.16;
+    awn.position.z -= Math.sin(ear.rotation.y) * 0.16;
+    floorGroup.add(awn);
+  }
+}
+
 function buildThreshingFloor() {
   // Ancient threshing floor (goren / bei darei) from Bava Metzia 21a-21b.
   const floorGroup = new THREE.Group();
@@ -698,7 +795,7 @@ function buildThreshingFloor() {
     floorGroup.add(stone);
   }
 
-  // Swept ring of loose golden straw around the perimeter, keeping the center clear for apples.
+  // Swept ring of loose golden straw around the perimeter.
   const stalkGeo = new THREE.BoxGeometry(0.28, 0.012, 0.024);
   for (let i = 0; i < 120; i++) {
     const angle = rand() * Math.PI * 2;
@@ -712,6 +809,10 @@ function buildThreshingFloor() {
     stalk.scale.x = 0.55 + rand() * 1.15;
     floorGroup.add(stalk);
   }
+
+  // Thick wheat bed under the idle Y.B apples, plus extra wheat where the basket spills.
+  scatterWheatBed(floorGroup, grainMat, rand, 0.05, -0.05, 3.35, 2.15, 480, 310, 76);
+  scatterWheatBed(floorGroup, grainMat, rand, 1.95, 0.72, 1.3, 1.0, 180, 120, 32);
 
   // Main gathered wheat heap (back-left) and secondary heap (back-right).
   const mainHeap = makeGrainHeap(1.58, 1.18, grainMat, strawMat, rand);
@@ -836,6 +937,7 @@ function resetStory() {
   storyTime = 0;
   captionShown = false;
   caption.hidden = true;
+  thought.hidden = true;
   playBtn.disabled = false;
   playBtn.textContent = "Play";
   updatePauseButton();
@@ -851,6 +953,7 @@ function resetStory() {
     apple.visible = false;
     apple.scale.setScalar(apple.userData.baseScale ?? 1);
   });
+  if (camera && controls) goToTopCamera(false);
 }
 
 function toggleRepeat() {
@@ -873,8 +976,10 @@ function startStory() {
   storyTime = 0;
   captionShown = false;
   caption.hidden = true;
+  thought.hidden = true;
   playBtn.disabled = true;
   updatePauseButton();
+  goToNormalCamera(false);
 }
 
 function showCaption() {
@@ -885,6 +990,41 @@ function showCaption() {
 function hideCaption() {
   captionShown = false;
   caption.hidden = true;
+  thought.hidden = true;
+}
+
+function updateThoughtBubble() {
+  if (caption.hidden || !actors.finder || !actors.finder.visible) {
+    thought.hidden = true;
+    return;
+  }
+
+  const tall = actors.finder.userData.tall ?? 1;
+  tmpThought.set(0.18 * tall, 1.62 * tall, 0.02 * tall);
+  actors.finder.localToWorld(tmpThought);
+  tmpThought.project(camera);
+
+  if (tmpThought.z > 1) {
+    thought.hidden = true;
+    return;
+  }
+
+  const x = (tmpThought.x * 0.5 + 0.5) * window.innerWidth;
+  const y = (-tmpThought.y * 0.5 + 0.5) * window.innerHeight;
+  thought.hidden = false;
+  thought.style.left = `${x}px`;
+  thought.style.top = `${y}px`;
+
+  const rect = thought.getBoundingClientRect();
+  let dx = 0;
+  let dy = 0;
+  if (rect.left < 12) dx = 12 - rect.left;
+  if (rect.right > window.innerWidth - 12) dx = window.innerWidth - 12 - rect.right;
+  if (rect.top < 12) dy = 12 - rect.top;
+  if (dx || dy) {
+    thought.style.left = `${x + dx}px`;
+    thought.style.top = `${y + dy}px`;
+  }
 }
 
 function placeApplesInBasket() {
@@ -1056,6 +1196,7 @@ function applyStory(s, t) {
       storyTime = 0;
       captionShown = false;
       caption.hidden = true;
+      thought.hidden = true;
       setIdleApples(true, 1);
       return;
     }
@@ -1101,9 +1242,76 @@ function tick() {
   const dt = Math.min(0.05, clock.getDelta());
   const t = clock.elapsedTime;
   updateStory(dt, t);
-  controls.update();
+  if (camTween) updateCamTween(dt);
+  else controls.update();
+  updateThoughtBubble();
   renderer.render(scene, camera);
   requestAnimationFrame(tick);
+}
+
+function startCameraDistance() {
+  const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+  const vFov = THREE.MathUtils.degToRad(camera.fov);
+  const hFov = 2 * Math.atan(Math.tan(vFov / 2) * aspect);
+  const distForWidth = 3.7 / Math.tan(hFov / 2);
+  const distForHeight = 2.6 / Math.tan(vFov / 2);
+  return Math.min(controls.maxDistance - 0.4, Math.max(11.2, distForWidth, distForHeight) + 1.1);
+}
+
+function startCameraPosition() {
+  // Start from above. A tiny Z offset keeps OrbitControls stable at the pole.
+  return new THREE.Vector3(0.0, startCameraDistance(), 0.42);
+}
+
+function placeStartCamera() {
+  camTween = null;
+  camera.position.copy(startCameraPosition());
+  controls.target.copy(TOP_CAM_TARGET);
+  controls.update();
+}
+
+function startCamTween(toPos, toTarget, duration = 1.2) {
+  camTween = {
+    t: 0,
+    duration,
+    fromPos: camera.position.clone(),
+    fromTarget: controls.target.clone(),
+    toPos: toPos.clone(),
+    toTarget: toTarget.clone(),
+  };
+}
+
+function updateCamTween(dt) {
+  if (!camTween) return;
+  camTween.t += dt;
+  const u = Math.min(1, camTween.t / camTween.duration);
+  const k = u * u * (3 - 2 * u);
+  camera.position.lerpVectors(camTween.fromPos, camTween.toPos, k);
+  controls.target.lerpVectors(camTween.fromTarget, camTween.toTarget, k);
+  camera.lookAt(controls.target);
+  if (u >= 1) {
+    camTween = null;
+    controls.update();
+  }
+}
+
+function goToNormalCamera(immediate) {
+  if (immediate) {
+    camTween = null;
+    camera.position.copy(NORMAL_CAM_POS);
+    controls.target.copy(NORMAL_CAM_TARGET);
+    controls.update();
+    return;
+  }
+  startCamTween(NORMAL_CAM_POS, NORMAL_CAM_TARGET);
+}
+
+function goToTopCamera(immediate) {
+  if (immediate) {
+    placeStartCamera();
+    return;
+  }
+  startCamTween(startCameraPosition(), TOP_CAM_TARGET);
 }
 
 function init() {
@@ -1116,16 +1324,16 @@ function init() {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.08;
 
-  camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 50);
-  camera.position.set(3.95, 3.35, 6.25);
+  camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 60);
   buildWorld();
 
   controls = new OrbitControls(camera, canvas);
   controls.enableDamping = true;
   controls.maxPolarAngle = Math.PI * 0.48;
   controls.minDistance = 2.4;
-  controls.maxDistance = 14;
-  controls.target.set(0.85, 0.55, -0.35);
+  controls.maxDistance = 22;
+  controls.target.set(0.0, 0.35, 0.0);
+  placeStartCamera();
 
   playBtn.addEventListener("click", startStory);
   pauseBtn.addEventListener("click", togglePause);
@@ -1142,6 +1350,9 @@ function init() {
     updateStory(0, startT);
   }
   if (urlPaused) paused = true;
+  if (playing && (urlPaused || (Number.isFinite(startT) && startT > 0))) {
+    goToNormalCamera(true);
+  }
   updatePauseButton();
 
   window.addEventListener("resize", () => {
@@ -1158,6 +1369,11 @@ function init() {
         paused,
         storyTime,
         captionHidden: caption.hidden,
+        thoughtHidden: thought.hidden,
+        cameraPos: camera.position.toArray().map((n) => Number(n.toFixed(3))),
+        cameraTarget: controls.target.toArray().map((n) => Number(n.toFixed(3))),
+        cameraTweening: Boolean(camTween),
+        thoughtText: thought.querySelector("p")?.textContent ?? "",
         playLabel: playBtn.textContent,
         idleVisible: actors.idleGroup.visible,
         carrierVisible: actors.carrier.visible,

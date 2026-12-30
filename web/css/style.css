@@ -216,6 +216,49 @@ html, body {
   opacity: 0.45;
 }
 
+.thought {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 4;
+  pointer-events: none;
+  transform: translate(-42%, calc(-100% - 12px));
+}
+
+.thought p {
+  margin: 0;
+  padding: 11px 18px 12px;
+  background: #f7efd8;
+  color: #2a1c10;
+  border: 2px solid #3a2a18;
+  border-radius: 24px;
+  font: italic 20px/1.2 "Palatino Linotype", Palatino, "Times New Roman", serif;
+  white-space: nowrap;
+  box-shadow: 0 8px 18px var(--shadow);
+}
+
+.thought-dot {
+  position: absolute;
+  left: 50%;
+  background: #f7efd8;
+  border: 2px solid #3a2a18;
+  border-radius: 50%;
+}
+
+.thought-dot-lg {
+  width: 14px;
+  height: 14px;
+  bottom: -18px;
+  margin-left: 2px;
+}
+
+.thought-dot-sm {
+  width: 8px;
+  height: 8px;
+  bottom: -30px;
+  margin-left: 10px;
+}
+
 .hint {
   position: absolute;
   right: 24px;
@@ -243,4 +286,5 @@ html, body {
   .playbar button { min-width: 0; height: 36px; padding: 0 14px; font-size: 14px; }
   .hint { display: none; }
   .hebrew { font-size: 17px; }
+  .thought p { font-size: 16px; padding: 8px 13px 9px; }
 }
