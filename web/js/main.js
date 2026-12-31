@@ -8,8 +8,17 @@ const thought = document.getElementById("thought");
 const playBtn = document.getElementById("playBtn");
 const pauseBtn = document.getElementById("pauseBtn");
 const repeatBtn = document.getElementById("repeatBtn");
+const tirutzBtn = document.getElementById("tirutzBtn");
 
 const GROUND_Y = 0.26;
+const PLATFORM2_X = 24;
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
+const WAGON_GRAIN_SLOTS = [
+  [-0.24, 0.78, -0.05], [0.24, 0.78, -0.05],
+  [-0.22, 0.78, 0.32], [0.22, 0.78, 0.32],
+  [-0.2, 0.78, 0.66], [0.2, 0.78, 0.66],
+  [0.0, 0.92, 0.16], [0.0, 0.92, 0.48],
+];
 const APPLE_COLORS = [0xa51d16, 0x8e1612, 0xb42318, 0x6f9a32, 0x8fb83a, 0xc4b24a, 0xa51d16, 0x5e8a28];
 
 const clock = new THREE.Clock();
@@ -18,13 +27,18 @@ const tmpB = new THREE.Vector3();
 const tmpHold = new THREE.Vector3();
 const tmpThought = new THREE.Vector3();
 
-let renderer, scene, camera, controls;
+let renderer, scene, camera, controls, sunLight;
 let playing = false;
 let repeating = false;
 let paused = false;
 let storyTime = 0;
 let captionShown = false;
+let thoughtWanted = false;
 let camTween = null;
+let activePlatform = 1;
+let platform2Revealed = false;
+let lastWagonX = 0;
+let lastWagonZ = 0;
 
 const NORMAL_CAM_POS = new THREE.Vector3(3.95, 3.35, 6.25);
 const NORMAL_CAM_TARGET = new THREE.Vector3(0.85, 0.55, -0.35);
@@ -551,7 +565,9 @@ function createFloorTexture() {
   return tex;
 }
 
+let sharedGrainTex = null;
 function createGrainTexture() {
+  if (sharedGrainTex) return sharedGrainTex;
   const size = 256;
   const c = document.createElement("canvas");
   c.width = size;
@@ -583,6 +599,7 @@ function createGrainTexture() {
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(3, 2);
+  sharedGrainTex = tex;
   return tex;
 }
 
@@ -697,7 +714,7 @@ function makeGrainSack(scale, burlapMat, ropeMat) {
 
 function scatterWheatBed(floorGroup, grainMat, rand, cx, cz, rx, rz, stalks, kernels, ears) {
   const stalkGeo = new THREE.BoxGeometry(0.52, 0.022, 0.038);
-  const kernelGeo = new THREE.SphereGeometry(0.038, 7, 6);
+  const kernelGeo = getGrainKernelGeometry();
   const earGeo = new THREE.CylinderGeometry(0.028, 0.046, 0.28, 7);
   const awnGeo = new THREE.BoxGeometry(0.16, 0.008, 0.01);
   const stalkMat = mat(0xf0d27a, { roughness: 0.72 });
@@ -722,9 +739,9 @@ function scatterWheatBed(floorGroup, grainMat, rand, cx, cz, rx, rz, stalks, ker
 
   for (let i = 0; i < kernels; i++) {
     const [x, z] = place();
-    const kernel = mesh(kernelGeo, kernelMat, x, GROUND_Y + 0.026, z, true);
-    kernel.scale.set(1.2 + rand() * 0.55, 0.58 + rand() * 0.22, 0.75 + rand() * 0.3);
-    kernel.rotation.y = rand() * Math.PI;
+    const kernel = mesh(kernelGeo, kernelMat, x, GROUND_Y + 0.02, z, true);
+    kernel.scale.setScalar(0.85 + rand() * 0.4);
+    kernel.rotation.set((rand() - 0.5) * 0.4, rand() * Math.PI, (rand() - 0.5) * 0.35);
     floorGroup.add(kernel);
   }
 
@@ -742,10 +759,11 @@ function scatterWheatBed(floorGroup, grainMat, rand, cx, cz, rx, rz, stalks, ker
   }
 }
 
-function buildThreshingFloor() {
+function buildThreshingFloor(options = {}) {
   // Ancient threshing floor (goren / bei darei) from Bava Metzia 21a-21b.
   const floorGroup = new THREE.Group();
-  const rand = createRng(404);
+  const rand = createRng(options.seed ?? 404);
+  const wheatCenter = Boolean(options.wheatCenter);
 
   const floorTex = createFloorTexture();
   const ground = mesh(
@@ -811,8 +829,12 @@ function buildThreshingFloor() {
   }
 
   // Thick wheat bed under the idle Y.B apples, plus extra wheat where the basket spills.
-  scatterWheatBed(floorGroup, grainMat, rand, 0.05, -0.05, 3.35, 2.15, 480, 310, 76);
-  scatterWheatBed(floorGroup, grainMat, rand, 1.95, 0.72, 1.3, 1.0, 180, 120, 32);
+  if (wheatCenter) {
+    scatterWheatBed(floorGroup, grainMat, rand, 0.05, -0.05, 2.4, 1.7, 90, 40, 12);
+  } else {
+    scatterWheatBed(floorGroup, grainMat, rand, 0.05, -0.05, 3.35, 2.15, 480, 310, 76);
+    scatterWheatBed(floorGroup, grainMat, rand, 1.95, 0.72, 1.3, 1.0, 180, 120, 32);
+  }
 
   // Main gathered wheat heap (back-left) and secondary heap (back-right).
   const mainHeap = makeGrainHeap(1.58, 1.18, grainMat, strawMat, rand);
@@ -823,11 +845,14 @@ function buildThreshingFloor() {
   sideHeap.position.set(3.25, GROUND_Y, -3.25);
   floorGroup.add(sideHeap);
 
-  // Winnowing fork (mizreh) leaning against the main grain heap.
-  const fork = makeWinnowingFork();
-  fork.position.set(-0.92, GROUND_Y, -2.85);
-  fork.rotation.set(0.16, -0.32, 0.56);
-  floorGroup.add(fork);
+  // Winnowing fork (mizreh) leaning against the main grain heap on platform 1 only;
+  // platform 2 leans the threshing stick here instead.
+  if (!wheatCenter) {
+    const fork = makeWinnowingFork();
+    fork.position.set(-0.92, GROUND_Y, -2.85);
+    fork.rotation.set(0.16, -0.32, 0.56);
+    floorGroup.add(fork);
+  }
 
   // Tied wheat sheaves stacked along the back edge.
   const sheafSpots = [
@@ -870,32 +895,269 @@ function buildThreshingFloor() {
   return floorGroup;
 }
 
-function buildWorld() {
-  scene = new THREE.Scene();
-  scene.background = new THREE.Color(0xc9955a);
-  scene.fog = new THREE.Fog(0xc9955a, 18, 34);
-
-  scene.add(new THREE.HemisphereLight(0xffe2b0, 0x6a4a28, 0.95));
-  const sun = new THREE.DirectionalLight(0xffd7a0, 1.45);
-  sun.position.set(6, 12, 5);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.near = 1;
-  sun.shadow.camera.far = 28;
-  sun.shadow.camera.left = -10;
-  sun.shadow.camera.right = 10;
-  sun.shadow.camera.top = 10;
-  sun.shadow.camera.bottom = -10;
-  scene.add(sun);
-  const fill = new THREE.DirectionalLight(0x9bb7d4, 0.28);
-  fill.position.set(-6, 5, -3);
-  scene.add(fill);
-
+function makePlatformPedestal() {
+  const g = new THREE.Group();
   const base = mesh(new THREE.CylinderGeometry(7.4, 7.8, 0.55, 64), mat(0x5a3a22, { roughness: 0.7 }), 0, -0.1, 0, false);
   const rim = mesh(new THREE.TorusGeometry(7.35, 0.12, 10, 80), mat(0xb08a45, { metalness: 0.45, roughness: 0.4 }), 0, 0.18, 0, false);
   rim.rotation.x = Math.PI / 2;
   const earth = mesh(new THREE.CylinderGeometry(7.15, 7.15, 0.18, 64), mat(0x8a6a3c, { roughness: 0.95 }), 0, 0.16, 0, false);
-  scene.add(base, rim, earth, buildThreshingFloor());
+  g.add(base, rim, earth);
+  return g;
+}
+
+function makeHorse(coat = 0x6a4324) {
+  const g = new THREE.Group();
+  const coatMat = mat(coat, { roughness: 0.86 });
+  const dark = mat(0x2a1a10, { roughness: 0.92 });
+  const hoof = mat(0x3a2a1c, { roughness: 0.8 });
+
+  const body = mesh(new THREE.SphereGeometry(0.28, 12, 10), coatMat, 0, 0.78, 0.02);
+  body.scale.set(0.95, 0.82, 1.55);
+  const chest = mesh(new THREE.SphereGeometry(0.22, 10, 8), coatMat, 0, 0.8, -0.38);
+  chest.scale.set(0.9, 0.95, 0.9);
+  const neck = mesh(new THREE.CylinderGeometry(0.09, 0.13, 0.42, 8), coatMat, 0, 1.08, -0.52);
+  neck.rotation.x = 0.55;
+  const head = mesh(new THREE.SphereGeometry(0.13, 10, 8), coatMat, 0, 1.28, -0.74);
+  head.scale.set(0.78, 0.72, 1.25);
+  const muzzle = mesh(new THREE.SphereGeometry(0.07, 8, 6), mat(0x5a3820, { roughness: 0.8 }), 0, 1.2, -0.9);
+  const earL = mesh(new THREE.ConeGeometry(0.035, 0.12, 6), coatMat, 0.06, 1.42, -0.7);
+  const earR = earL.clone();
+  earR.position.x = -0.06;
+  const mane = mesh(new THREE.BoxGeometry(0.05, 0.28, 0.14), dark, 0, 1.12, -0.5);
+  mane.rotation.x = 0.55;
+  const tail = mesh(new THREE.CylinderGeometry(0.032, 0.014, 0.46, 6), dark, 0, 0.62, 0.48);
+  tail.rotation.x = -0.32;
+  g.add(body, chest, neck, head, muzzle, earL, earR, mane, tail);
+
+  const legs = [];
+  [[0.12, -0.28], [-0.12, -0.28], [0.12, 0.28], [-0.12, 0.28]].forEach(([x, z]) => {
+    const leg = mesh(new THREE.CylinderGeometry(0.045, 0.04, 0.62, 7), coatMat, x, 0.34, z);
+    const hoofMesh = mesh(new THREE.CylinderGeometry(0.05, 0.055, 0.07, 7), hoof, x, 0.04, z, false);
+    g.add(leg, hoofMesh);
+    legs.push(leg);
+  });
+  g.userData.legs = legs;
+  return g;
+}
+
+function makeWagon() {
+  const g = new THREE.Group();
+  const wood = mat(0x7a4e28, { roughness: 0.86 });
+  const dark = mat(0x4e3218, { roughness: 0.9 });
+  const iron = mat(0x3d3832, { metalness: 0.45, roughness: 0.5 });
+
+  const bed = mesh(new THREE.BoxGeometry(1.15, 0.1, 1.7), wood, 0, 0.62, 0.12);
+  const sideL = mesh(new THREE.BoxGeometry(0.08, 0.38, 1.7), wood, 0.54, 0.84, 0.12);
+  const sideR = mesh(new THREE.BoxGeometry(0.08, 0.38, 1.7), wood, -0.54, 0.84, 0.12);
+  const back = mesh(new THREE.BoxGeometry(1.15, 0.38, 0.08), wood, 0, 0.84, 0.93);
+  const front = mesh(new THREE.BoxGeometry(1.15, 0.28, 0.08), wood, 0, 0.8, -0.7);
+  const seat = mesh(new THREE.BoxGeometry(0.7, 0.08, 0.32), dark, 0, 0.98, -0.42);
+  g.add(bed, sideL, sideR, back, front, seat);
+
+  const wheels = [];
+  const spokeMat = mat(0x3a2412, { roughness: 0.9 });
+  [[0.62, 0.62], [-0.62, 0.62], [0.62, -0.38], [-0.62, -0.38]].forEach(([x, z]) => {
+    const wheel = new THREE.Group();
+    wheel.position.set(x, 0.34, z);
+    const rim = mesh(new THREE.TorusGeometry(0.28, 0.045, 8, 16), dark, 0, 0, 0);
+    rim.rotation.y = Math.PI / 2;
+    const spokeA = mesh(new THREE.BoxGeometry(0.03, 0.5, 0.04), spokeMat, 0, 0, 0, false);
+    const spokeB = mesh(new THREE.BoxGeometry(0.03, 0.04, 0.5), spokeMat, 0, 0, 0, false);
+    const hub = mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.1, 8), iron, 0, 0, 0, false);
+    hub.rotation.z = Math.PI / 2;
+    wheel.add(rim, spokeA, spokeB, hub);
+    g.add(wheel);
+    wheels.push(wheel);
+  });
+
+  const pole = mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.15, 7), dark, 0, 0.58, -1.15);
+  pole.rotation.x = Math.PI / 2;
+  g.add(pole);
+
+  const horseL = makeHorse(0x8a5630);
+  const horseR = makeHorse(0x4a2f1d);
+  horseL.position.set(0.34, 0, -1.72);
+  horseR.position.set(-0.34, 0, -1.72);
+  g.add(horseL, horseR);
+
+  g.userData.wheels = wheels;
+  g.userData.horses = [horseL, horseR];
+  g.userData.grainLoad = new THREE.Group();
+  g.add(g.userData.grainLoad);
+  return g;
+}
+
+function getGrainKernelGeometry() {
+  if (!sharedGrainKernelGeo) {
+    sharedGrainKernelGeo = new THREE.SphereGeometry(0.022, 7, 5);
+    // Wheat berry: longer than it is wide, plump rather than a flat cracker.
+    sharedGrainKernelGeo.scale(1.7, 0.95, 0.8);
+  }
+  return sharedGrainKernelGeo;
+}
+
+function makeThreshingStick() {
+  const g = new THREE.Group();
+  const wood = mat(0x6d4524, { roughness: 0.84 });
+  const grip = mat(0x4a2e16, { roughness: 0.8 });
+  const shaft = mesh(new THREE.CylinderGeometry(0.026, 0.03, 1.28, 8), wood, 0, 0.64, 0);
+  const head = mesh(new THREE.CylinderGeometry(0.046, 0.03, 0.38, 8), wood, 0, 1.42, 0);
+  const band = mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.06, 8), grip, 0, 0.18, 0, false);
+  g.add(shaft, head, band);
+  return g;
+}
+
+function makeStandingWheat() {
+  const group = new THREE.Group();
+  const rand = createRng(818);
+  const stemMat = mat(0xe2c15a, { roughness: 0.7 });
+  const earMat = mat(0xd4a63a, { roughness: 0.68 });
+  const stalks = [];
+  for (let i = 0; i < 42; i++) {
+    const a = rand() * Math.PI * 2;
+    const d = Math.sqrt(rand()) * 1.55;
+    const stalk = new THREE.Group();
+    const h = 0.72 + rand() * 0.38;
+    const stem = mesh(new THREE.CylinderGeometry(0.018, 0.028, h, 6), stemMat, 0, h * 0.5, 0);
+    const ear = mesh(new THREE.CylinderGeometry(0.035, 0.05, 0.22, 6), earMat, 0, h + 0.08, 0);
+    const awn = mesh(new THREE.BoxGeometry(0.12, 0.01, 0.012), stemMat, 0.05, h + 0.18, 0, false);
+    stalk.add(stem, ear, awn);
+    stalk.position.set(Math.cos(a) * d, GROUND_Y, Math.sin(a) * d);
+    stalk.rotation.y = rand() * Math.PI;
+    stalk.rotation.z = (rand() - 0.5) * 0.12;
+    stalk.userData.phase = rand() * Math.PI * 2;
+    stalk.userData.baseH = h;
+    stalk.userData.baseRotZ = stalk.rotation.z;
+    group.add(stalk);
+    stalks.push(stalk);
+  }
+  group.userData.stalks = stalks;
+  return group;
+}
+
+let sharedGrainKernelGeo = null;
+function makeGrainClump(color = 0xe0b24a, seed = 1) {
+  const g = new THREE.Group();
+  const rand = createRng(907 + seed * 131);
+  const geo = getGrainKernelGeometry();
+  const kernelMats = [
+    mat(color, { roughness: 0.72 }),
+    mat(0xf0d27a, { roughness: 0.68 }),
+    mat(0xc9963a, { roughness: 0.76 }),
+    mat(0xe4bc58, { roughness: 0.7 }),
+  ];
+  const creaseMat = mat(0x8a5a22, { roughness: 0.8 });
+  for (let i = 0; i < 46; i++) {
+    const a = rand() * Math.PI * 2;
+    const t = Math.sqrt(rand());
+    const r = t * 0.27;
+    const y = 0.014 + (1 - t) * 0.11 + rand() * 0.012;
+    const kernel = new THREE.Group();
+    const berry = mesh(geo, kernelMats[i % kernelMats.length], 0, 0, 0, false);
+    const crease = mesh(new THREE.BoxGeometry(0.034, 0.006, 0.007), creaseMat, 0, 0.012, 0, false);
+    kernel.add(berry, crease);
+    kernel.position.set(Math.cos(a) * r, y, Math.sin(a) * r * 0.92);
+    kernel.rotation.set((rand() - 0.5) * 0.7, rand() * Math.PI, (rand() - 0.5) * 0.55);
+    kernel.scale.setScalar(0.9 + rand() * 0.35);
+    g.add(kernel);
+  }
+  return g;
+}
+
+function makePocketBag() {
+  const g = new THREE.Group();
+  const cloth = mat(0x8a6234, { roughness: 0.9 });
+  const body = mesh(new THREE.SphereGeometry(0.16, 10, 8), cloth, 0, 0.12, 0);
+  body.scale.set(0.9, 1.15, 0.75);
+  const mouth = mesh(new THREE.CylinderGeometry(0.08, 0.11, 0.08, 8), cloth, 0, 0.28, 0, false);
+  g.add(body, mouth);
+  g.scale.setScalar(0.85);
+  return g;
+}
+
+function p2(x, y, z) {
+  return new THREE.Vector3(PLATFORM2_X + x, y, z);
+}
+
+function buildTirutzPlatform() {
+  const platform = new THREE.Group();
+  platform.position.x = PLATFORM2_X;
+  platform.add(makePlatformPedestal(), buildThreshingFloor({ seed: 505, wheatCenter: true }));
+
+  actors.standingWheat = makeStandingWheat();
+  platform.add(actors.standingWheat);
+
+  scene.add(platform);
+  actors.platform2 = platform;
+
+  actors.threshStick = makeThreshingStick();
+  actors.threshStick.visible = false;
+
+  actors.takenGrain = [];
+  actors.leftGrain = [];
+  const takenSpots = [[-0.55, 0.35], [-0.15, 0.55], [0.28, 0.32], [0.62, 0.08], [-0.42, -0.12], [0.05, -0.28], [0.48, -0.38], [-0.08, 0.12]];
+  const leftSpots = [[-0.72, -0.42], [-0.22, -0.55], [0.22, -0.62], [0.7, -0.18], [-0.58, 0.62], [0.38, 0.68], [0.78, 0.42], [-0.35, 0.02]];
+  takenSpots.forEach(([x, z], i) => {
+    const clump = makeGrainClump(i % 2 ? 0xe0b858 : 0xf0ca6e, i + 1);
+    clump.position.copy(p2(x, GROUND_Y, z));
+    clump.visible = false;
+    clump.userData.home = clump.position.clone();
+    scene.add(clump);
+    actors.takenGrain.push(clump);
+  });
+  leftSpots.forEach(([x, z], i) => {
+    const clump = makeGrainClump(i % 2 ? 0xd9ad4a : 0xebbf5d, i + 20);
+    clump.position.copy(p2(x, GROUND_Y, z));
+    clump.visible = false;
+    clump.userData.home = clump.position.clone();
+    scene.add(clump);
+    actors.leftGrain.push(clump);
+  });
+
+  actors.wagon = makeWagon();
+  actors.wagonGrain = WAGON_GRAIN_SLOTS.map(([x, y, z], i) => {
+    const loadClump = makeGrainClump(i % 2 ? 0xe0b858 : 0xf0ca6e, i + 40);
+    loadClump.position.set(x, y - 0.06, z);
+    loadClump.scale.set(1.15, 1.35, 1.15);
+    loadClump.visible = false;
+    actors.wagon.userData.grainLoad.add(loadClump);
+    return loadClump;
+  });
+  actors.driver = makePerson({ robe: 0x5a3d28, sash: 0xc4a15a, tall: 1.0 });
+  actors.grainFinder = makePerson({ robe: 0x3f4a38, sash: 0xb85a3a, beard: false, tall: 0.97 });
+  actors.pocketBag = makePocketBag();
+  actors.wagon.visible = false;
+  actors.driver.visible = false;
+  actors.grainFinder.visible = false;
+  actors.pocketBag.visible = false;
+  scene.add(actors.wagon, actors.driver, actors.grainFinder, actors.pocketBag, actors.threshStick);
+
+  platform.visible = false;
+}
+
+function buildWorld() {
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xc9955a);
+  scene.fog = new THREE.Fog(0xc9955a, 36, 68);
+
+  scene.add(new THREE.HemisphereLight(0xffe2b0, 0x6a4a28, 0.95));
+  sunLight = new THREE.DirectionalLight(0xffd7a0, 1.45);
+  sunLight.position.set(6, 12, 5);
+  sunLight.castShadow = true;
+  sunLight.shadow.mapSize.set(2048, 2048);
+  sunLight.shadow.camera.near = 1;
+  sunLight.shadow.camera.far = 36;
+  sunLight.shadow.camera.left = -10;
+  sunLight.shadow.camera.right = 10;
+  sunLight.shadow.camera.top = 10;
+  sunLight.shadow.camera.bottom = -10;
+  scene.add(sunLight);
+  scene.add(sunLight.target);
+  const fill = new THREE.DirectionalLight(0x9bb7d4, 0.28);
+  fill.position.set(-6, 5, -3);
+  scene.add(fill);
+
+  scene.add(makePlatformPedestal(), buildThreshingFloor());
 
   actors.idleGroup = scatterIdleApples();
   scene.add(actors.idleGroup);
@@ -908,6 +1170,8 @@ function buildWorld() {
   actors.basket.visible = false;
   scene.add(actors.carrier, actors.finder, actors.basket);
   makeStoryApples();
+  buildTirutzPlatform();
+  aimSunAtActivePlatform();
 }
 
 function setIdleApples(visible, scale = 1) {
@@ -931,11 +1195,45 @@ function updatePauseButton() {
   if (playing) playBtn.textContent = paused ? "Paused" : "Playing";
 }
 
-function resetStory() {
+function resetTirutzActors() {
+  if (!actors.wagon) return;
+  actors.wagon.visible = false;
+  actors.driver.visible = false;
+  actors.grainFinder.visible = false;
+  actors.pocketBag.visible = false;
+  actors.driver.scale.setScalar(1);
+  actors.grainFinder.scale.setScalar(1);
+  resetArms(actors.driver);
+  resetArms(actors.grainFinder);
+  if (actors.standingWheat) {
+    actors.standingWheat.visible = true;
+    actors.standingWheat.userData.stalks.forEach((stalk) => {
+      stalk.scale.set(1, 1, 1);
+      stalk.rotation.x = 0;
+      stalk.rotation.z = stalk.userData.baseRotZ ?? 0;
+    });
+  }
+  if (actors.threshStick) {
+    actors.threshStick.visible = false;
+  }
+  [...(actors.takenGrain || []), ...(actors.leftGrain || [])].forEach((clump) => {
+    clump.visible = false;
+    clump.position.copy(clump.userData.home);
+    clump.scale.setScalar(1);
+  });
+  (actors.wagonGrain || []).forEach((clump) => {
+    clump.visible = false;
+  });
+  lastWagonX = WAGON_IN[0].x;
+  lastWagonZ = WAGON_IN[0].z;
+}
+
+function resetStory(opts = {}) {
   playing = false;
   paused = false;
   storyTime = 0;
   captionShown = false;
+  thoughtWanted = false;
   caption.hidden = true;
   thought.hidden = true;
   playBtn.disabled = false;
@@ -953,7 +1251,8 @@ function resetStory() {
     apple.visible = false;
     apple.scale.setScalar(apple.userData.baseScale ?? 1);
   });
-  if (camera && controls) goToTopCamera(false);
+  resetTirutzActors();
+  if (!opts.keepCamera && camera && controls) goToTopCamera(false);
 }
 
 function toggleRepeat() {
@@ -994,14 +1293,16 @@ function hideCaption() {
 }
 
 function updateThoughtBubble() {
-  if (caption.hidden || !actors.finder || !actors.finder.visible) {
+  const thinker = activePlatform === 2 ? actors.grainFinder : actors.finder;
+  const showThought = activePlatform === 2 ? thoughtWanted : !caption.hidden;
+  if (!showThought || !thinker || !thinker.visible) {
     thought.hidden = true;
     return;
   }
 
-  const tall = actors.finder.userData.tall ?? 1;
+  const tall = thinker.userData.tall ?? 1;
   tmpThought.set(0.18 * tall, 1.62 * tall, 0.02 * tall);
-  actors.finder.localToWorld(tmpThought);
+  thinker.localToWorld(tmpThought);
   tmpThought.project(camera);
 
   if (tmpThought.z > 1) {
@@ -1225,17 +1526,415 @@ function applyStory(s, t) {
   }
 }
 
+const WAGON_IN = [
+  p2(-8.7, GROUND_Y, 1.35),
+  p2(-4.4, GROUND_Y, 2.2),
+  p2(-0.2, GROUND_Y, 2.2),
+  p2(1.9, GROUND_Y, 0.0),
+  p2(3.15, GROUND_Y, -0.1),
+];
+const WAGON_OUT = [
+  p2(3.15, GROUND_Y, -0.1),
+  p2(7.0, GROUND_Y, -0.42),
+  p2(11.4, GROUND_Y, -0.82),
+];
+const DRIVER_DISMOUNT = [
+  p2(3.15, GROUND_Y, -0.1),
+  p2(2.35, GROUND_Y, 0.72),
+];
+const DRIVER_TO_WHEAT = [
+  p2(2.35, GROUND_Y, 0.72),
+  p2(1.7, GROUND_Y, 0.42),
+  p2(1.15, GROUND_Y, 0.62),
+];
+const DRIVER_TO_WAGON = [
+  p2(1.15, GROUND_Y, 0.62),
+  p2(1.85, GROUND_Y, 0.28),
+  p2(2.35, GROUND_Y, 0.72),
+];
+const GRAIN_FINDER_IN = [
+  p2(-6.5, GROUND_Y, -1.25),
+  p2(-2.4, GROUND_Y, -0.55),
+  p2(1.25, GROUND_Y, 0.18),
+];
+const GRAIN_FINDER_OUT = [
+  p2(1.25, GROUND_Y, 0.18),
+  p2(-2.2, GROUND_Y, -0.45),
+  p2(-6.8, GROUND_Y, -1.15),
+];
+const WHEAT_LOOK = p2(0.05, GROUND_Y, 0.0);
+
+function placeRider(person, wagon, localX, localY, localZ) {
+  tmpHold.set(localX, localY, localZ);
+  tmpHold.applyAxisAngle(Y_AXIS, wagon.rotation.y);
+  person.position.copy(wagon.position).add(tmpHold);
+  person.rotation.y = wagon.rotation.y;
+}
+
+function holdThreshStick(person, swing = 0) {
+  person.userData.holding = true;
+  person.userData.armR.rotation.x = -0.85 + swing;
+  person.userData.armR.rotation.z = -0.35;
+  tmpHold.set(-0.4 * person.userData.tall, 0.92 * person.userData.tall, -0.18);
+  tmpHold.applyAxisAngle(Y_AXIS, person.rotation.y);
+  actors.threshStick.visible = true;
+  actors.threshStick.position.copy(person.position).add(tmpHold);
+  actors.threshStick.rotation.set(0.55 + swing, person.rotation.y, -0.85);
+}
+
+function holdPocketBag(person) {
+  tmpHold.set(-0.36 * person.userData.tall, 0.52 * person.userData.tall, 0.1);
+  tmpHold.applyAxisAngle(Y_AXIS, person.rotation.y);
+  actors.pocketBag.visible = true;
+  actors.pocketBag.position.copy(person.position).add(tmpHold);
+  actors.pocketBag.rotation.y = person.rotation.y;
+}
+
+function animateWagon(moving, t) {
+  const wagon = actors.wagon;
+  const dist = Math.hypot(wagon.position.x - lastWagonX, wagon.position.z - lastWagonZ);
+  wagon.userData.wheels.forEach((wheel) => {
+    wheel.rotation.x -= dist * 3.4;
+  });
+  lastWagonX = wagon.position.x;
+  lastWagonZ = wagon.position.z;
+  wagon.userData.horses.forEach((horse, hi) => {
+    horse.userData.legs.forEach((leg, li) => {
+      leg.rotation.x = moving ? Math.sin(t * 9 + li * 0.9 + hi) * 0.38 : 0;
+    });
+  });
+}
+
+function setStandingWheatIdle() {
+  const wheat = actors.standingWheat;
+  wheat.visible = true;
+  wheat.userData.stalks.forEach((stalk) => {
+    stalk.scale.set(1, 1, 1);
+    stalk.rotation.x = 0;
+    stalk.rotation.z = stalk.userData.baseRotZ ?? 0;
+  });
+  [...actors.takenGrain, ...actors.leftGrain].forEach((clump) => {
+    clump.visible = false;
+  });
+}
+
+function setWheatThresh(u) {
+  const wheat = actors.standingWheat;
+  wheat.visible = u < 0.98;
+  wheat.userData.stalks.forEach((stalk, i) => {
+    const local = Math.min(1, Math.max(0, (u - i * 0.012) / 0.4));
+    stalk.scale.set(1, Math.max(0.08, 1 - local * 0.85), 1);
+    stalk.rotation.x = local * 1.35;
+    stalk.rotation.z = (stalk.userData.baseRotZ ?? 0) + local * 0.4;
+  });
+  const grainU = Math.min(1, Math.max(0, (u - 0.22) / 0.78));
+  [...actors.takenGrain, ...actors.leftGrain].forEach((clump) => {
+    clump.visible = grainU > 0.04;
+    clump.scale.setScalar(Math.max(0.08, grainU));
+    clump.position.copy(clump.userData.home);
+  });
+}
+
+function showAllGrain() {
+  actors.standingWheat.visible = false;
+  [...actors.takenGrain, ...actors.leftGrain].forEach((clump) => {
+    clump.visible = true;
+    clump.scale.setScalar(1);
+    clump.position.copy(clump.userData.home);
+  });
+}
+
+function showLeftGrainOnly() {
+  actors.standingWheat.visible = false;
+  actors.takenGrain.forEach((clump) => {
+    clump.visible = false;
+  });
+  actors.leftGrain.forEach((clump) => {
+    clump.visible = true;
+    clump.scale.setScalar(1);
+    clump.position.copy(clump.userData.home);
+  });
+}
+
+function setWagonGrainCount(count) {
+  (actors.wagonGrain || []).forEach((clump, i) => {
+    clump.visible = i < count;
+  });
+}
+
+function applyTirutzStory(s, t) {
+  const wagon = actors.wagon;
+  const driver = actors.driver;
+  const finder = actors.grainFinder;
+
+  wagon.visible = false;
+  driver.visible = false;
+  finder.visible = false;
+  actors.pocketBag.visible = false;
+  finder.scale.setScalar(1);
+  resetArms(driver);
+  resetArms(finder);
+  setWagonGrainCount(0);
+  thoughtWanted = false;
+
+  if (s < 0.45) {
+    setStandingWheatIdle();
+    [...actors.takenGrain, ...actors.leftGrain].forEach((clump) => {
+      clump.visible = false;
+    });
+    actors.threshStick.visible = false;
+    lastWagonX = WAGON_IN[0].x;
+    lastWagonZ = WAGON_IN[0].z;
+    hideCaption();
+    return;
+  }
+
+  let wagonMoving = false;
+  let driverMoving = false;
+  let finderMoving = false;
+  let driverSitting = false;
+  let driverOnHorse = false;
+  let driverHoldingStick = false;
+  let driverGathering = false;
+  let threshSwing = 0;
+
+  if (s < 4.2) {
+    wagon.visible = true;
+    driver.visible = true;
+    wagonMoving = followPath(wagon, WAGON_IN, (s - 0.45) / 3.75);
+    placeRider(driver, wagon, 0, 0.78, -0.28);
+    driverSitting = true;
+    holdThreshStick(driver);
+    driverHoldingStick = true;
+    setStandingWheatIdle();
+    hideCaption();
+  } else if (s < 5.0) {
+    const u = (s - 4.2) / 0.8;
+    wagon.visible = true;
+    wagon.position.copy(WAGON_IN[WAGON_IN.length - 1]);
+    faceAlong(wagon, 1, -0.08);
+    driver.visible = true;
+    driverMoving = followPath(driver, DRIVER_DISMOUNT, u);
+    holdThreshStick(driver);
+    driverHoldingStick = true;
+    setStandingWheatIdle();
+    hideCaption();
+  } else if (s < 6.5) {
+    wagon.visible = true;
+    wagon.position.copy(WAGON_IN[WAGON_IN.length - 1]);
+    faceAlong(wagon, 1, -0.08);
+    driver.visible = true;
+    driver.position.copy(DRIVER_DISMOUNT[DRIVER_DISMOUNT.length - 1]);
+    faceAlong(driver, WHEAT_LOOK.x - driver.position.x, WHEAT_LOOK.z - driver.position.z);
+    holdThreshStick(driver);
+    driverHoldingStick = true;
+    setStandingWheatIdle();
+    hideCaption();
+  } else if (s < 7.6) {
+    wagon.visible = true;
+    wagon.position.copy(WAGON_IN[WAGON_IN.length - 1]);
+    faceAlong(wagon, 1, -0.08);
+    driver.visible = true;
+    driverMoving = followPath(driver, DRIVER_TO_WHEAT, (s - 6.5) / 1.1);
+    holdThreshStick(driver);
+    driverHoldingStick = true;
+    setStandingWheatIdle();
+    hideCaption();
+  } else if (s < 11.2) {
+    const u = (s - 7.6) / 3.6;
+    wagon.visible = true;
+    wagon.position.copy(WAGON_IN[WAGON_IN.length - 1]);
+    faceAlong(wagon, 1, -0.08);
+    driver.visible = true;
+    driver.position.copy(DRIVER_TO_WHEAT[DRIVER_TO_WHEAT.length - 1]);
+    faceAlong(driver, WHEAT_LOOK.x - driver.position.x, WHEAT_LOOK.z - driver.position.z);
+    threshSwing = Math.sin(s * 11) * 0.85;
+    holdThreshStick(driver, threshSwing);
+    driverHoldingStick = true;
+    setWheatThresh(u);
+    hideCaption();
+  } else if (s < 13.7) {
+    const u = (s - 11.2) / 2.5;
+    wagon.visible = true;
+    wagon.position.copy(WAGON_IN[WAGON_IN.length - 1]);
+    faceAlong(wagon, 1, -0.08);
+    driver.visible = true;
+    showAllGrain();
+    if (u < 0.45) {
+      holdThreshStick(driver);
+      driverHoldingStick = true;
+      driverGathering = true;
+      driver.position.copy(DRIVER_TO_WHEAT[DRIVER_TO_WHEAT.length - 1]);
+      faceAlong(driver, WHEAT_LOOK.x - driver.position.x, WHEAT_LOOK.z - driver.position.z);
+      driver.userData.armR.rotation.x = -0.7 - Math.sin(s * 7) * 0.25;
+      driver.userData.armL.rotation.x = -0.45 + Math.sin(s * 7) * 0.18;
+      actors.takenGrain.forEach((clump, i) => {
+        const local = Math.min(1, Math.max(0, (u / 0.45 - i * 0.06) / 0.45));
+        clump.position.lerpVectors(clump.userData.home, driver.position, local * 0.65);
+        clump.position.y = GROUND_Y + Math.sin(local * Math.PI) * 0.28 + local * 0.45;
+      });
+    } else {
+      driverMoving = followPath(driver, DRIVER_TO_WAGON, (u - 0.45) / 0.55);
+      holdThreshStick(driver);
+      driverHoldingStick = true;
+      const loadU = (u - 0.45) / 0.55;
+      let loadedCount = 0;
+      actors.takenGrain.forEach((clump, i) => {
+        const local = Math.min(1, Math.max(0, (loadU - i * 0.06) / 0.4));
+        tmpA.copy(driver.position);
+        tmpA.y += 0.7;
+        tmpB.copy(wagon.position);
+        tmpB.y += 0.88;
+        clump.visible = local < 1;
+        if (local >= 1) loadedCount += 1;
+        clump.position.lerpVectors(tmpA, tmpB, local);
+        clump.position.y += Math.sin(local * Math.PI) * 0.35;
+      });
+      setWagonGrainCount(loadedCount);
+    }
+    actors.leftGrain.forEach((clump) => {
+      clump.visible = true;
+      clump.position.copy(clump.userData.home);
+    });
+    hideCaption();
+  } else if (s < 14.6) {
+    wagon.visible = true;
+    wagon.position.copy(WAGON_IN[WAGON_IN.length - 1]);
+    faceAlong(wagon, 1, -0.08);
+    setWagonGrainCount(actors.wagonGrain.length);
+    driver.visible = true;
+    placeRider(driver, wagon, 0.34, 0.96, -1.72);
+    driverOnHorse = true;
+    holdThreshStick(driver);
+    driverHoldingStick = true;
+    showLeftGrainOnly();
+    hideCaption();
+  } else if (s < 17.6) {
+    wagon.visible = true;
+    driver.visible = true;
+    wagonMoving = followPath(wagon, WAGON_OUT, (s - 14.6) / 3.0);
+    setWagonGrainCount(actors.wagonGrain.length);
+    placeRider(driver, wagon, 0.34, 0.96, -1.72);
+    driverOnHorse = true;
+    holdThreshStick(driver);
+    driverHoldingStick = true;
+    showLeftGrainOnly();
+    hideCaption();
+  } else if (s < 20.3) {
+    finder.visible = true;
+    finderMoving = followPath(finder, GRAIN_FINDER_IN, (s - 17.6) / 2.7);
+    showLeftGrainOnly();
+    actors.threshStick.visible = false;
+    hideCaption();
+  } else if (s < 21.6) {
+    finder.visible = true;
+    finder.position.copy(GRAIN_FINDER_IN[GRAIN_FINDER_IN.length - 1]);
+    faceAlong(finder, WHEAT_LOOK.x - finder.position.x, WHEAT_LOOK.z - finder.position.z);
+    showLeftGrainOnly();
+    actors.threshStick.visible = false;
+    hideCaption();
+    thoughtWanted = true;
+  } else if (s < 23.0) {
+    finder.visible = true;
+    finder.position.copy(GRAIN_FINDER_IN[GRAIN_FINDER_IN.length - 1]);
+    faceAlong(finder, WHEAT_LOOK.x - finder.position.x, WHEAT_LOOK.z - finder.position.z);
+    showLeftGrainOnly();
+    actors.threshStick.visible = false;
+    thoughtWanted = true;
+    showCaption();
+  } else if (s < 26.5) {
+    const u = (s - 23.0) / 3.5;
+    finder.visible = true;
+    finder.position.copy(GRAIN_FINDER_IN[GRAIN_FINDER_IN.length - 1]);
+    faceAlong(finder, WHEAT_LOOK.x - finder.position.x, WHEAT_LOOK.z - finder.position.z);
+    finder.position.y = GROUND_Y - 0.06;
+    finder.userData.armR.rotation.x = -0.55 - Math.sin(s * 6) * 0.25;
+    finder.userData.armL.rotation.x = -0.3 + Math.sin(s * 6) * 0.16;
+    actors.standingWheat.visible = false;
+    actors.threshStick.visible = false;
+    actors.takenGrain.forEach((clump) => {
+      clump.visible = false;
+    });
+    if (u < 0.18) {
+      actors.pocketBag.visible = true;
+      actors.pocketBag.scale.setScalar(0.2 + u * 3.2);
+      holdPocketBag(finder);
+      actors.leftGrain.forEach((clump) => {
+        clump.visible = true;
+        clump.scale.setScalar(1);
+        clump.position.copy(clump.userData.home);
+      });
+    } else {
+      actors.pocketBag.scale.setScalar(0.95);
+      holdPocketBag(finder);
+      const bagU = (u - 0.18) / 0.82;
+      actors.leftGrain.forEach((clump, i) => {
+        const local = Math.min(1, Math.max(0, (bagU - i * 0.08) / 0.35));
+        tmpB.copy(actors.pocketBag.position);
+        clump.visible = local < 1;
+        clump.scale.setScalar(Math.max(0.15, 1 - local * 0.7));
+        clump.position.lerpVectors(clump.userData.home, tmpB, local);
+        clump.position.y += Math.sin(local * Math.PI) * 0.32;
+      });
+    }
+    thoughtWanted = true;
+    showCaption();
+  } else if (s < 29.5) {
+    finder.visible = true;
+    finderMoving = followPath(finder, GRAIN_FINDER_OUT, (s - 26.5) / 3.0);
+    actors.pocketBag.scale.setScalar(0.95);
+    holdPocketBag(finder);
+    actors.standingWheat.visible = false;
+    actors.threshStick.visible = false;
+    actors.takenGrain.forEach((clump) => {
+      clump.visible = false;
+    });
+    actors.leftGrain.forEach((clump) => {
+      clump.visible = false;
+    });
+    thoughtWanted = true;
+    showCaption();
+  } else {
+    if (repeating) {
+      storyTime = 0;
+      captionShown = false;
+      thoughtWanted = false;
+      caption.hidden = true;
+      thought.hidden = true;
+      resetTirutzActors();
+      return;
+    }
+    resetStory();
+    return;
+  }
+
+  if (wagon.visible) animateWagon(wagonMoving, t);
+  if (driver.visible && !driverSitting && !driverOnHorse) {
+    walkBob(driver, t, driverMoving);
+    if (driverGathering) driver.position.y = GROUND_Y - 0.06;
+  }
+  if (finder.visible) walkBob(finder, t, finderMoving);
+  if (driverHoldingStick) holdThreshStick(driver, threshSwing);
+}
+
 function updateStory(dt, t) {
   if (!playing) {
-    idleApples.forEach((apple, i) => {
-      apple.rotation.y += apple.userData.spin * 0.01;
-      apple.position.y = GROUND_Y + Math.sin(t * 1.3 + i) * 0.008;
-    });
+    if (activePlatform === 1) {
+      idleApples.forEach((apple, i) => {
+        apple.rotation.y += apple.userData.spin * 0.01;
+        apple.position.y = GROUND_Y + Math.sin(t * 1.3 + i) * 0.008;
+      });
+    } else if (actors.standingWheat) {
+      actors.standingWheat.userData.stalks.forEach((stalk) => {
+        stalk.rotation.z = Math.sin(t * 1.6 + stalk.userData.phase) * 0.06;
+      });
+    }
     return;
   }
 
   if (!paused) storyTime += dt;
-  applyStory(storyTime, paused ? storyTime : t);
+  if (activePlatform === 2) applyTirutzStory(storyTime, paused ? storyTime : t);
+  else applyStory(storyTime, paused ? storyTime : t);
 }
 
 function tick() {
@@ -1258,16 +1957,65 @@ function startCameraDistance() {
   return Math.min(controls.maxDistance - 0.4, Math.max(11.2, distForWidth, distForHeight) + 1.1);
 }
 
+function platformOriginX() {
+  return activePlatform === 2 ? PLATFORM2_X : 0;
+}
+
 function startCameraPosition() {
   // Start from above. A tiny Z offset keeps OrbitControls stable at the pole.
-  return new THREE.Vector3(0.0, startCameraDistance(), 0.42);
+  return new THREE.Vector3(platformOriginX(), startCameraDistance(), 0.42);
+}
+
+function topCamTarget() {
+  return new THREE.Vector3(platformOriginX(), TOP_CAM_TARGET.y, TOP_CAM_TARGET.z);
+}
+
+function normalCamPos() {
+  return new THREE.Vector3(NORMAL_CAM_POS.x + platformOriginX(), NORMAL_CAM_POS.y, NORMAL_CAM_POS.z);
+}
+
+function normalCamTarget() {
+  return new THREE.Vector3(NORMAL_CAM_TARGET.x + platformOriginX(), NORMAL_CAM_TARGET.y, NORMAL_CAM_TARGET.z);
 }
 
 function placeStartCamera() {
   camTween = null;
   camera.position.copy(startCameraPosition());
-  controls.target.copy(TOP_CAM_TARGET);
+  controls.target.copy(topCamTarget());
   controls.update();
+}
+
+function aimSunAtActivePlatform() {
+  if (!sunLight) return;
+  const ox = platformOriginX();
+  sunLight.position.set(6 + ox, 12, 5);
+  sunLight.target.position.set(ox, 0, 0);
+  sunLight.target.updateMatrixWorld();
+}
+
+function updateTirutzButton() {
+  tirutzBtn.classList.toggle("active", activePlatform === 2);
+  tirutzBtn.setAttribute("aria-pressed", String(activePlatform === 2));
+}
+
+function revealPlatform2() {
+  platform2Revealed = true;
+  actors.platform2.visible = true;
+  if (actors.threshStick) actors.threshStick.visible = false;
+}
+
+function switchPlatform() {
+  resetStory({ keepCamera: true });
+  if (activePlatform === 1) {
+    revealPlatform2();
+    activePlatform = 2;
+  } else {
+    activePlatform = 1;
+    setIdleApples(true, 1);
+  }
+  aimSunAtActivePlatform();
+  updateTirutzButton();
+  goToTopCamera(false);
 }
 
 function startCamTween(toPos, toTarget, duration = 1.2) {
@@ -1298,12 +2046,12 @@ function updateCamTween(dt) {
 function goToNormalCamera(immediate) {
   if (immediate) {
     camTween = null;
-    camera.position.copy(NORMAL_CAM_POS);
-    controls.target.copy(NORMAL_CAM_TARGET);
+    camera.position.copy(normalCamPos());
+    controls.target.copy(normalCamTarget());
     controls.update();
     return;
   }
-  startCamTween(NORMAL_CAM_POS, NORMAL_CAM_TARGET);
+  startCamTween(normalCamPos(), normalCamTarget());
 }
 
 function goToTopCamera(immediate) {
@@ -1311,7 +2059,7 @@ function goToTopCamera(immediate) {
     placeStartCamera();
     return;
   }
-  startCamTween(startCameraPosition(), TOP_CAM_TARGET);
+  startCamTween(startCameraPosition(), topCamTarget(), 1.6);
 }
 
 function init() {
@@ -1324,7 +2072,7 @@ function init() {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.08;
 
-  camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 60);
+  camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 90);
   buildWorld();
 
   controls = new OrbitControls(camera, canvas);
@@ -1338,10 +2086,20 @@ function init() {
   playBtn.addEventListener("click", startStory);
   pauseBtn.addEventListener("click", togglePause);
   repeatBtn.addEventListener("click", toggleRepeat);
+  tirutzBtn.addEventListener("click", switchPlatform);
   resetStory();
+  updateTirutzButton();
 
   const params = new URLSearchParams(location.search);
   const urlPaused = params.get("pause") === "1";
+  if (params.get("platform") === "2") {
+    revealPlatform2();
+    activePlatform = 2;
+    aimSunAtActivePlatform();
+    updateTirutzButton();
+    resetStory({ keepCamera: true });
+    placeStartCamera();
+  }
   if (params.get("autoplay") === "1") startStory();
   const startT = Number(params.get("t"));
   if (Number.isFinite(startT) && startT > 0) {
@@ -1382,6 +2140,20 @@ function init() {
         basketPos: actors.basket.position.toArray(),
         applesVisible: storyApples.filter((apple) => apple.visible).length,
         appleY: storyApples.map((apple) => Number(apple.position.y.toFixed(3))),
+        activePlatform,
+        platform2Revealed,
+        thoughtWanted,
+        wagonVisible: Boolean(actors.wagon?.visible),
+        wagonPos: actors.wagon ? actors.wagon.position.toArray().map((n) => Number(n.toFixed(3))) : null,
+        wagonRotY: actors.wagon ? Number(actors.wagon.rotation.y.toFixed(3)) : null,
+        driverVisible: Boolean(actors.driver?.visible),
+        driverPos: actors.driver ? actors.driver.position.toArray().map((n) => Number(n.toFixed(3))) : null,
+        grainFinderVisible: Boolean(actors.grainFinder?.visible),
+        wheatVisible: Boolean(actors.standingWheat?.visible),
+        leftGrainVisible: (actors.leftGrain || []).filter((clump) => clump.visible).length,
+        takenGrainVisible: (actors.takenGrain || []).filter((clump) => clump.visible).length,
+        wagonGrainVisible: (actors.wagonGrain || []).filter((clump) => clump.visible).length,
+        bagVisible: Boolean(actors.pocketBag?.visible),
       };
     },
   };

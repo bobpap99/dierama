@@ -62,12 +62,41 @@ html, body {
   color: rgba(246, 234, 208, 0.85);
 }
 
+.top-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  pointer-events: auto;
+  padding-bottom: 4px;
+}
+
 .daf {
   font-family: "Segoe UI", sans-serif;
   font-size: 13px;
   letter-spacing: 0.08em;
   color: #f0d9a4;
-  padding-bottom: 6px;
+  padding-bottom: 0;
+}
+
+#tirutzBtn {
+  border: 1px solid rgba(201, 161, 90, 0.7);
+  background: rgba(26, 18, 12, 0.78);
+  color: #f3e6c8;
+  min-width: 84px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 999px;
+  font: 700 18px "David Libre", "David", "Times New Roman", serif;
+  cursor: pointer;
+  box-shadow: 0 8px 20px var(--shadow);
+}
+
+#tirutzBtn:hover { filter: brightness(1.08); }
+
+#tirutzBtn.active {
+  background: #c9a15a;
+  color: #2a1c10;
+  border-color: #f3e6c8;
 }
 
 .caption {
@@ -287,4 +316,6 @@ html, body {
   .hint { display: none; }
   .hebrew { font-size: 17px; }
   .thought p { font-size: 16px; padding: 8px 13px 9px; }
+  .top-right { gap: 8px; }
+  #tirutzBtn { min-width: 0; height: 32px; padding: 0 12px; font-size: 16px; }
 }
