@@ -5,13 +5,25 @@ const canvas = document.getElementById("stage");
 const errorBox = document.getElementById("error");
 const caption = document.getElementById("caption");
 const thought = document.getElementById("thought");
+const thoughtText = thought.querySelector("p");
+const ownerTag = document.getElementById("ownerTag");
+const finderTag = document.getElementById("finderTag");
 const playBtn = document.getElementById("playBtn");
 const pauseBtn = document.getElementById("pauseBtn");
 const repeatBtn = document.getElementById("repeatBtn");
 const tirutzBtn = document.getElementById("tirutzBtn");
+const stopBtn = document.getElementById("stopBtn");
+const proofText = document.getElementById("proofText");
+const answerText = document.getElementById("answerText");
+const wrongStamp = document.getElementById("wrongStamp");
+const rightStamp = document.getElementById("rightStamp");
+const bridgeCard = document.getElementById("bridge");
 
 const GROUND_Y = 0.26;
 const PLATFORM2_X = 24;
+const HORIZON = "#e8cf9c";
+const KEEP_IT = "can i keep it";
+const LEAVE_IT = "Not worth gathering, I\u2019ll leave it";
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const WAGON_GRAIN_SLOTS = [
   [-0.24, 0.78, -0.05], [0.24, 0.78, -0.05],
@@ -27,20 +39,27 @@ const tmpB = new THREE.Vector3();
 const tmpHold = new THREE.Vector3();
 const tmpThought = new THREE.Vector3();
 
-let renderer, scene, camera, controls, sunLight;
+let renderer, scene, camera, controls, sunLight, sky;
 let playing = false;
 let repeating = false;
 let paused = false;
 let storyTime = 0;
-let captionShown = false;
-let thoughtWanted = false;
+// What the active person is thinking: { person, kind: "text" | "basket", text }.
+let thoughtSpec = null;
+let userZoomed = false;
+// Play runs the proof and then the answer, unless the viewer asks to stop in between.
+let stopAfterProof = false;
+// True while the rejected proof is held on screen, waiting for the viewer.
+let holding = false;
+// True when the answer was reached from the proof, so the whole case replays together.
+let wholeCase = false;
 let camTween = null;
 let activePlatform = 1;
 let platform2Revealed = false;
 let lastWagonX = 0;
 let lastWagonZ = 0;
 
-const NORMAL_CAM_POS = new THREE.Vector3(3.95, 3.35, 6.25);
+const NORMAL_CAM_POS = new THREE.Vector3(3.95, 2.55, 6.25);
 const NORMAL_CAM_TARGET = new THREE.Vector3(0.85, 0.55, -0.35);
 const TOP_CAM_TARGET = new THREE.Vector3(0.0, 0.35, 0.0);
 
@@ -278,74 +297,324 @@ function makeApple(color, scale = 1) {
   return g;
 }
 
-function makePerson({ robe, sash, skin = 0xc9956a, beard = true, tall = 1 }) {
+const clamp01 = (v) => Math.min(1, Math.max(0, v));
+const smooth01 = (v) => {
+  const u = clamp01(v);
+  return u * u * (3 - 2 * u);
+};
+
+function lathe(points, material, phiStart = 0, phiLength = Math.PI * 2) {
+  const geo = new THREE.LatheGeometry(points.map(([r, y]) => new THREE.Vector2(r, y)), 28, phiStart, phiLength);
+  return mesh(geo, material, 0, 0, 0);
+}
+
+// Limbs hang from a pivot at the shoulder or hip. Positive rotation.x swings them forward (-Z).
+function makeLimb({ upperMat, lowerMat, upperR, lowerR, upperLen, lowerLen }) {
+  const limb = new THREE.Group();
+  const upper = mesh(new THREE.CapsuleGeometry(upperR, upperLen, 4, 10), upperMat, 0, -upperLen / 2, 0);
+  const joint = new THREE.Group();
+  joint.position.y = -upperLen;
+  const lower = mesh(new THREE.CapsuleGeometry(lowerR, lowerLen, 4, 10), lowerMat, 0, -lowerLen / 2, 0);
+  joint.add(lower);
+  limb.add(upper, joint);
+  limb.userData.joint = joint;
+  return limb;
+}
+
+// role "owner": older householder, grey beard, turban, long robe and mantle.
+// role "finder": young traveller, beardless, short blue tunic, staff and shoulder bag.
+function makePerson(role) {
+  const owner = role === "owner";
+  const tall = owner ? 1.08 : 0.98;
+  const HIP = 0.62;
   const g = new THREE.Group();
-  const robeMat = mat(robe, { roughness: 0.9 });
-  const skinMat = mat(skin, { roughness: 0.7 });
-  const sashMat = mat(sash, { roughness: 0.75 });
-  const hairMat = mat(0x2a1a10, { roughness: 0.95 });
+  const rig = new THREE.Group();
+  rig.scale.setScalar(tall);
+  const torso = new THREE.Group();
+  torso.position.y = HIP;
+  const upper = new THREE.Group();
+  upper.position.y = -HIP;
+  torso.add(upper);
+  rig.add(torso);
+  g.add(rig);
 
-  const body = mesh(new THREE.CylinderGeometry(0.2 * tall, 0.28 * tall, 0.82 * tall, 12), robeMat, 0, 0.78 * tall, 0);
-  const skirt = mesh(new THREE.CylinderGeometry(0.28 * tall, 0.4 * tall, 0.55 * tall, 12), robeMat, 0, 0.3 * tall, 0);
-  const belt = mesh(new THREE.CylinderGeometry(0.23 * tall, 0.23 * tall, 0.08 * tall, 12), sashMat, 0, 0.92 * tall, 0);
-  const head = mesh(new THREE.SphereGeometry(0.17 * tall, 14, 12), skinMat, 0, 1.38 * tall, 0);
-  const cap = mesh(new THREE.SphereGeometry(0.175 * tall, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), hairMat, 0, 1.43 * tall, 0);
-  // Nose sits on local -Z, the same forward axis faceAlong uses.
-  const nose = mesh(new THREE.SphereGeometry(0.035 * tall, 8, 6), skinMat, 0, 1.36 * tall, -0.15 * tall);
-  const eyeMat = mat(0x1a120c, { roughness: 0.4 });
-  const eyeL = mesh(new THREE.SphereGeometry(0.022 * tall, 6, 6), eyeMat, 0.055 * tall, 1.4 * tall, -0.14 * tall);
-  const eyeR = eyeL.clone();
-  eyeR.position.x = -0.055 * tall;
-  g.add(body, skirt, belt, head, cap, nose, eyeL, eyeR);
+  const skinMat = mat(owner ? 0xb98560 : 0xd19a6c, { roughness: 0.7 });
+  const robeMat = mat(owner ? 0xe6d3a8 : 0x2f6f9f, { roughness: 0.92 });
+  const mantleMat = mat(0x8a2f22, { roughness: 0.9, side: THREE.DoubleSide });
+  const trimMat = mat(owner ? 0xd9a441 : 0xe9dfc4, { roughness: 0.8 });
+  const hairMat = mat(owner ? 0xc9c4ba : 0x2c190e, { roughness: 0.95 });
+  const leatherMat = mat(0x5a3519, { roughness: 0.85 });
+  const darkMat = mat(0x1a120c, { roughness: 0.4 });
 
-  if (beard) {
-    const beardMesh = mesh(new THREE.SphereGeometry(0.12 * tall, 10, 8), hairMat, 0, 1.24 * tall, -0.09 * tall);
-    beardMesh.scale.set(0.95, 1.2, 0.72);
-    g.add(beardMesh);
+  if (owner) {
+    upper.add(lathe([[0.37, 0.11], [0.34, 0.3], [0.27, 0.65], [0.235, 0.88], [0.235, 1.05], [0.2, 1.19], [0.08, 1.28]], robeMat));
+    // Mantle is open at the front, where phi = PI faces -Z.
+    upper.add(lathe(
+      [[0.41, 0.2], [0.375, 0.42], [0.31, 0.72], [0.285, 0.95], [0.275, 1.1], [0.225, 1.23], [0.1, 1.3]],
+      mantleMat, Math.PI + 0.5, Math.PI * 2 - 1.0
+    ));
+    upper.add(lathe([[0.416, 0.2], [0.406, 0.26]], mat(0xd9a441, { side: THREE.DoubleSide }), Math.PI + 0.5, Math.PI * 2 - 1.0));
+    upper.add(mesh(new THREE.CylinderGeometry(0.243, 0.25, 0.08, 24), trimMat, 0, 0.88, 0));
+  } else {
+    upper.add(lathe([[0.27, 0.46], [0.25, 0.6], [0.2, 0.82], [0.205, 1.0], [0.19, 1.16], [0.08, 1.26]], robeMat));
+    upper.add(lathe([[0.274, 0.46], [0.264, 0.51]], trimMat));
+    upper.add(mesh(new THREE.CylinderGeometry(0.207, 0.212, 0.06, 20), leatherMat, 0, 0.82, 0));
   }
 
-  const armL = mesh(new THREE.CylinderGeometry(0.05 * tall, 0.055 * tall, 0.58 * tall, 8), robeMat, 0.3 * tall, 0.92 * tall, 0);
-  const armR = armL.clone();
-  armR.position.x = -0.3 * tall;
-  armL.rotation.z = 0.22;
-  armR.rotation.z = -0.22;
-  const handL = mesh(new THREE.SphereGeometry(0.045 * tall, 8, 6), skinMat, 0.36 * tall, 0.64 * tall, 0);
-  const handR = handL.clone();
-  handR.position.x = -0.36 * tall;
-  g.add(armL, armR, handL, handR);
+  const head = new THREE.Group();
+  head.position.y = 1.44;
+  upper.add(mesh(new THREE.CylinderGeometry(0.07, 0.08, 0.14, 12), skinMat, 0, 1.29, 0));
+  upper.add(head);
+  const skull = mesh(new THREE.SphereGeometry(0.165, 22, 18), skinMat, 0, 0, 0);
+  skull.scale.set(0.93, 1.08, 0.96);
+  const nose = mesh(new THREE.ConeGeometry(0.03, 0.085, 8), skinMat, 0, -0.01, -0.17);
+  nose.rotation.x = -0.35;
+  head.add(skull, nose);
+  [-1, 1].forEach((side) => {
+    const ear = mesh(new THREE.SphereGeometry(0.035, 8, 8), skinMat, side * 0.155, -0.005, 0.005);
+    ear.scale.set(0.5, 1, 0.7);
+    const white = mesh(new THREE.SphereGeometry(0.027, 10, 8), mat(0xf6efe2, { roughness: 0.4 }), side * 0.058, 0.035, -0.137, false);
+    const pupil = mesh(new THREE.SphereGeometry(0.015, 8, 8), darkMat, side * 0.057, 0.034, -0.16, false);
+    const brow = mesh(new THREE.BoxGeometry(0.06, 0.014, 0.02), hairMat, side * 0.06, 0.08, -0.152, false);
+    brow.rotation.z = side * (owner ? -0.16 : 0.1);
+    head.add(ear, white, pupil, brow);
+  });
 
-  const sandalL = mesh(new THREE.BoxGeometry(0.12 * tall, 0.05 * tall, 0.22 * tall), mat(0x4a2e18), 0.1 * tall, 0.03 * tall, -0.03 * tall);
-  const sandalR = sandalL.clone();
-  sandalR.position.x = -0.1 * tall;
-  g.add(sandalL, sandalR);
+  if (owner) {
+    const beard = mesh(new THREE.SphereGeometry(0.13, 16, 12), hairMat, 0, -0.14, -0.075);
+    beard.scale.set(0.95, 1.45, 0.72);
+    const moustache = mesh(new THREE.CapsuleGeometry(0.018, 0.09, 4, 8), hairMat, 0, -0.058, -0.165, false);
+    moustache.rotation.z = Math.PI / 2;
+    head.add(beard, moustache);
+    const clothMat = mat(0xf2ead6, { roughness: 0.95 });
+    const dome = mesh(new THREE.SphereGeometry(0.17, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.5), clothMat, 0, 0.1, 0.01);
+    head.add(dome);
+    [[0.165, 0.045, 0.1, 0.12], [0.15, 0.045, 0.155, -0.14], [0.115, 0.04, 0.205, 0.1]].forEach(([r, tube, y, tilt]) => {
+      const wrap = mesh(new THREE.TorusGeometry(r, tube, 10, 26), clothMat, 0, y, 0.01);
+      wrap.rotation.set(Math.PI / 2 + tilt * 0.5, tilt, 0);
+      head.add(wrap);
+    });
+  } else {
+    const hair = mesh(new THREE.SphereGeometry(0.175, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.5), hairMat, 0, 0.05, 0.025);
+    hair.rotation.x = 0.25;
+    head.add(hair);
+    for (let i = 0; i < 13; i++) {
+      const a = (i / 13) * Math.PI * 2;
+      const front = Math.cos(a) < -0.5;
+      head.add(mesh(new THREE.SphereGeometry(0.05, 8, 8), hairMat, Math.sin(a) * 0.145, front ? 0.135 : 0.06, Math.cos(a) * 0.14 + 0.015));
+    }
+    const mouth = mesh(new THREE.CapsuleGeometry(0.008, 0.045, 3, 6), mat(0x8a4035), 0, -0.085, -0.15, false);
+    mouth.rotation.z = Math.PI / 2;
+    head.add(mouth);
+  }
 
-  g.userData.armL = armL;
-  g.userData.armR = armR;
-  g.userData.handL = handL;
-  g.userData.handR = handR;
-  g.userData.tall = tall;
+  const arms = [1, -1].map((side) => {
+    const arm = makeLimb({
+      upperMat: owner ? mantleMat : robeMat,
+      lowerMat: owner ? robeMat : skinMat,
+      upperR: owner ? 0.075 : 0.062, lowerR: owner ? 0.062 : 0.042,
+      upperLen: 0.26, lowerLen: 0.24,
+    });
+    arm.position.set(side * (owner ? 0.25 : 0.225), 1.15, 0);
+    const hand = mesh(new THREE.SphereGeometry(0.05, 12, 10), skinMat, 0, -0.3, 0);
+    hand.scale.set(0.8, 1.2, 0.95);
+    const thumb = mesh(new THREE.CapsuleGeometry(0.014, 0.035, 3, 6), skinMat, -side * 0.035, -0.285, -0.03, false);
+    arm.userData.joint.add(hand, thumb);
+    arm.userData.hand = hand;
+    arm.userData.side = side;
+    upper.add(arm);
+    return arm;
+  });
+
+  const legs = [1, -1].map((side) => {
+    const leg = makeLimb({
+      upperMat: owner ? robeMat : skinMat, lowerMat: skinMat,
+      upperR: 0.07, lowerR: 0.052, upperLen: 0.29, lowerLen: 0.27,
+    });
+    leg.position.set(side * 0.1, HIP, 0);
+    const foot = mesh(new THREE.CapsuleGeometry(0.05, 0.12, 4, 8), leatherMat, 0, -0.29, -0.05);
+    foot.rotation.x = Math.PI / 2;
+    foot.scale.set(1, 1, 0.7);
+    leg.userData.joint.add(foot);
+    rig.add(leg);
+    return leg;
+  });
+
+  g.userData = { role, tall, rig, torso, head, armL: arms[0], armR: arms[1], legL: legs[0], legR: legs[1] };
+
+  if (owner) {
+    // Shoulder straps for the basket carried on the back, where the owner can't see it.
+    const straps = new THREE.Group();
+    [-1, 1].forEach((side) => {
+      const strap = mesh(new THREE.TorusGeometry(0.25, 0.02, 8, 20, Math.PI), leatherMat, side * 0.14, 1.0, 0.03, false);
+      strap.rotation.y = Math.PI / 2;
+      straps.add(strap);
+    });
+    upper.add(straps);
+    g.userData.straps = straps;
+  } else {
+    // Strap runs snugly over the right shoulder, across the chest and back, to the left hip.
+    const strapLine = new THREE.CatmullRomCurve3([
+      [-0.13, 1.225, 0], [-0.07, 1.13, -0.165], [0.05, 0.98, -0.215], [0.17, 0.85, -0.165],
+      [0.245, 0.79, 0], [0.17, 0.85, 0.165], [0.05, 0.98, 0.215], [-0.07, 1.13, 0.165],
+    ].map(([x, y, z]) => new THREE.Vector3(x, y, z)), true);
+    const strap = mesh(new THREE.TubeGeometry(strapLine, 48, 0.018, 8, true), leatherMat, 0, 0, 0, false);
+    const bag = new THREE.Group();
+    const bagMat = mat(0xb98a4e, { roughness: 0.95 });
+    const sack = mesh(new THREE.SphereGeometry(0.15, 16, 12), bagMat, 0, -0.03, 0);
+    sack.scale.set(0.62, 1, 1);
+    const flap = mesh(new THREE.SphereGeometry(0.155, 16, 8, 0, Math.PI * 2, 0, Math.PI * 0.42), leatherMat, 0, -0.015, 0);
+    flap.scale.set(0.64, 1, 1);
+    bag.add(sack, flap);
+    bag.position.set(0.31, 0.76, 0.02);
+    upper.add(strap, bag);
+    const staff = new THREE.Group();
+    staff.add(mesh(new THREE.CylinderGeometry(0.02, 0.026, 1.55, 8), mat(0x7a5128, { roughness: 0.9 }), 0, 0.775, 0));
+    staff.add(mesh(new THREE.SphereGeometry(0.036, 10, 8), mat(0x5c3a1b), 0, 1.55, 0));
+    g.add(staff);
+    g.userData.bag = bag;
+    g.userData.staff = staff;
+  }
+  resetPose(g);
   return g;
 }
 
-function walkBob(person, t, moving) {
-  const amp = moving ? 0.035 : 0.008;
-  person.position.y = GROUND_Y + Math.abs(Math.sin(t * (moving ? 8 : 2))) * amp;
-  const swing = moving ? Math.sin(t * 8) * 0.35 : Math.sin(t * 1.4) * 0.05;
-  person.userData.armL.rotation.x = swing;
-  if (!person.userData.holding) person.userData.armR.rotation.x = -swing;
+function setLimb(limb, swing, bend = 0, out = 0) {
+  const side = limb.userData.side ?? 0;
+  limb.rotation.set(swing, 0, side * out);
+  limb.userData.joint.rotation.x = bend;
 }
 
-function followPath(person, points, t) {
-  const clamped = Math.min(1, Math.max(0, t));
-  const n = points.length - 1;
-  const f = clamped * n;
-  const i = Math.min(Math.floor(f), n - 1);
-  const u = f - i;
-  tmpA.copy(points[i]);
-  tmpB.copy(points[i + 1]);
-  person.position.lerpVectors(tmpA, tmpB, u);
-  faceAlong(person, tmpB.x - tmpA.x, tmpB.z - tmpA.z);
-  return clamped > 0 && clamped < 1;
+function resetPose(person) {
+  const d = person.userData;
+  person.scale.setScalar(1);
+  d.rig.position.y = 0;
+  d.torso.rotation.set(0, 0, 0);
+  d.head.rotation.set(0, 0, 0);
+  setLimb(d.armL, 0.04, 0.18, 0.14);
+  setLimb(d.armR, 0.04, 0.18, 0.14);
+  setLimb(d.legL, 0, 0);
+  setLimb(d.legR, 0, 0);
+  if (d.straps) d.straps.visible = false;
+  if (d.staff) {
+    d.staff.position.set(-0.4, 0, -0.24);
+    d.staff.rotation.set(0, 0, 0);
+    setLimb(d.armR, 0.4, 0.75, 0.24);
+    d.bag.scale.setScalar(0.8);
+  }
+}
+
+// Legs are driven by distance walked, so the feet keep pace with the ground.
+function strideLegs(person, distance, strength = 1) {
+  const d = person.userData;
+  const phase = distance * 5.0;
+  const swing = Math.sin(phase);
+  const amp = (d.role === "owner" ? 0.36 : 0.5) * strength;
+  setLimb(d.legL, swing * amp, -Math.max(0, Math.cos(phase)) * amp * 1.3);
+  setLimb(d.legR, -swing * amp, -Math.max(0, -Math.cos(phase)) * amp * 1.3);
+  d.rig.position.y = Math.abs(Math.cos(phase)) * 0.028 * strength;
+  d.torso.rotation.y = swing * 0.06 * strength;
+  d.torso.rotation.x = -0.05 * strength;
+  setLimb(d.armL, -swing * 0.42 * strength, 0.3, 0.12);
+  if (d.staff) {
+    const plant = Math.sin(phase * 0.5);
+    d.staff.position.z = -0.24 - plant * 0.1 * strength;
+    d.staff.rotation.x = plant * 0.12 * strength;
+    setLimb(d.armR, 0.4 + plant * 0.14 * strength, 0.75, 0.24);
+  } else {
+    setLimb(d.armR, swing * 0.42 * strength, 0.3, 0.12);
+  }
+}
+
+function idleBreath(person, t) {
+  person.userData.torso.rotation.x += Math.sin(t * 1.7) * 0.012;
+  person.userData.head.rotation.y += Math.sin(t * 0.8) * 0.05;
+}
+
+const pathCurves = new WeakMap();
+function pathCurve(points) {
+  if (!pathCurves.has(points)) pathCurves.set(points, new THREE.CatmullRomCurve3(points, false, "centripetal"));
+  return pathCurves.get(points);
+}
+
+// Moves an object along a smooth curve, facing the direction of travel. Returns distance covered.
+function followPath(object, points, u) {
+  const curve = pathCurve(points);
+  const k = clamp01(u);
+  curve.getPointAt(k, object.position);
+  curve.getTangentAt(k, tmpA);
+  faceAlong(object, tmpA.x, tmpA.z);
+  return k * curve.getLength();
+}
+
+function walkAlong(person, points, u) {
+  const distance = followPath(person, points, u);
+  strideLegs(person, distance, smooth01(Math.min(u, 1 - u) * 14));
+}
+
+function standAt(person, points, atEnd = true) {
+  followPath(person, points, atEnd ? 1 : 0);
+}
+
+function yawToward(person, point) {
+  return Math.atan2(-(point.x - person.position.x), -(point.z - person.position.z));
+}
+
+function turnToward(person, point, u) {
+  const from = person.rotation.y;
+  const delta = Math.atan2(Math.sin(yawToward(person, point) - from), Math.cos(yawToward(person, point) - from));
+  person.rotation.y = from + delta * smooth01(u);
+}
+
+// amount 0..1 lowers into a crouch; reach animates the picking hand.
+function crouch(person, amount, reach = 0) {
+  const d = person.userData;
+  d.rig.position.y = -0.24 * amount;
+  setLimb(d.legL, 1.05 * amount, -1.75 * amount);
+  setLimb(d.legR, 0.45 * amount, -1.45 * amount);
+  d.torso.rotation.x = -(0.55 + reach * 0.16) * amount;
+  setLimb(d.armR, THREE.MathUtils.lerp(0.4, 1.15 + reach * 0.4, amount), THREE.MathUtils.lerp(0.75, 0.25, amount), 0.12);
+  setLimb(d.armL, 0.35 * amount, 0.9 * amount, 0.3);
+  if (d.staff && amount > 0.4) {
+    // Staff rests on the ground while both hands are busy.
+    d.staff.position.set(-0.55, 0.04, 0.65);
+    d.staff.rotation.set(-Math.PI / 2, 0, 0.15);
+  }
+}
+
+// Bakes meshes that never move relative to root into one mesh per material, which is far
+// quicker to draw than thousands of separate straws and kernels.
+function mergeStatic(root) {
+  root.updateMatrixWorld(true);
+  const toRoot = root.matrixWorld.clone().invert();
+  const batches = new Map();
+  root.traverse((o) => {
+    if (!o.isMesh || o.isInstancedMesh || o.material.transparent) return;
+    const m = o.material;
+    const key = [m.map?.uuid, m.color.getHex(), m.roughness, m.metalness, m.side, m.flatShading, o.castShadow].join();
+    if (!batches.has(key)) batches.set(key, []);
+    batches.get(key).push(o);
+  });
+  batches.forEach((meshes) => {
+    const parts = meshes.map((o) => {
+      const geo = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+      return geo.applyMatrix4(new THREE.Matrix4().multiplyMatrices(toRoot, o.matrixWorld));
+    });
+    const merged = new THREE.BufferGeometry();
+    [["position", 3], ["normal", 3], ["uv", 2]].forEach(([name, size]) => {
+      const data = new Float32Array(parts.reduce((n, p) => n + p.attributes[name].array.length, 0));
+      let offset = 0;
+      parts.forEach((p) => {
+        data.set(p.attributes[name].array, offset);
+        offset += p.attributes[name].array.length;
+      });
+      merged.setAttribute(name, new THREE.BufferAttribute(data, size));
+    });
+    const baked = mesh(merged, meshes[0].material, 0, 0, 0, meshes[0].castShadow);
+    meshes.forEach((o) => o.removeFromParent());
+    root.add(baked);
+  });
+  return root;
 }
 
 function makeBasket() {
@@ -357,16 +626,21 @@ function makeBasket() {
   const base = mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.05, 16), dark, 0, 0.025, 0);
   const rim = mesh(new THREE.TorusGeometry(0.42, 0.03, 8, 20), dark, 0, 0.38, 0, false);
   rim.rotation.x = Math.PI / 2;
-  const handle = mesh(new THREE.TorusGeometry(0.28, 0.024, 8, 16, Math.PI), dark, 0, 0.4, 0, false);
-  g.add(body, base, rim, handle);
+  const bands = [0.1, 0.2, 0.3].map((y) => {
+    const band = mesh(new THREE.TorusGeometry(0.325 + y * 0.26, 0.016, 6, 24), dark, 0, y, 0, false);
+    band.rotation.x = Math.PI / 2;
+    return band;
+  });
+  for (let i = 0; i < 20; i++) {
+    const a = (i / 20) * Math.PI * 2;
+    const stave = mesh(new THREE.BoxGeometry(0.03, 0.38, 0.02), dark, Math.sin(a) * 0.375, 0.19, Math.cos(a) * 0.375, false);
+    stave.rotation.order = "YXZ";
+    stave.rotation.set(0.26, a, 0);
+    g.add(stave);
+  }
+  g.add(body, base, rim, ...bands);
+  g.scale.setScalar(BASKET_SCALE);
   return g;
-}
-
-function holdPoint(person, out) {
-  // Basket rides on the carrier's right side. Local right is -X when facing -Z.
-  tmpHold.set(-0.58 * person.userData.tall, 0.58 * person.userData.tall, 0.04);
-  tmpHold.applyAxisAngle(new THREE.Vector3(0, 1, 0), person.rotation.y);
-  return out.copy(person.position).add(tmpHold);
 }
 
 function scatterIdleApples() {
@@ -438,57 +712,65 @@ function scatterIdleApples() {
   return group;
 }
 
-const BASKET_TIP = {
-  pos: new THREE.Vector3(0.42, GROUND_Y + 0.24, 0.18),
-  rot: new THREE.Euler(0.12, 0.2, 1.48),
-};
-const CARRIER_IN = [
-  new THREE.Vector3(-3.15, GROUND_Y, 1.35),
-  new THREE.Vector3(-0.7, GROUND_Y, 0.85),
-  new THREE.Vector3(1.35, GROUND_Y, 0.28),
+// Owner enters on the west (left) road and leaves on the north (back) road.
+// The finder only ever uses the east (right) road, so the two never share a side.
+const OWNER_IN = [
+  new THREE.Vector3(-8.6, GROUND_Y, 1.0),
+  new THREE.Vector3(-5.0, GROUND_Y, 1.25),
+  new THREE.Vector3(-1.6, GROUND_Y, 1.05),
+  new THREE.Vector3(0.95, GROUND_Y, 0.35),
 ];
-const CARRIER_SLIP = [
-  new THREE.Vector3(1.35, GROUND_Y, 0.28),
-  new THREE.Vector3(2.55, GROUND_Y, -0.05),
+const OWNER_STUMBLE = [
+  new THREE.Vector3(0.95, GROUND_Y, 0.35),
+  new THREE.Vector3(1.45, GROUND_Y, 0.08),
+  new THREE.Vector3(1.75, GROUND_Y, -0.45),
 ];
-const CARRIER_OUT = [
-  new THREE.Vector3(2.55, GROUND_Y, -0.05),
-  new THREE.Vector3(4.15, GROUND_Y, -0.42),
-  new THREE.Vector3(6.5, GROUND_Y, -1.05),
+const OWNER_OUT = [
+  new THREE.Vector3(1.75, GROUND_Y, -0.45),
+  new THREE.Vector3(1.8, GROUND_Y, -1.9),
+  new THREE.Vector3(1.6, GROUND_Y, -4.4),
+  new THREE.Vector3(1.6, GROUND_Y, -9.4),
 ];
 const FINDER_IN = [
-  new THREE.Vector3(5.7, GROUND_Y, -1.55),
-  new THREE.Vector3(3.7, GROUND_Y, -0.85),
-  new THREE.Vector3(2.45, GROUND_Y, -0.28),
-];
-const FINDER_TO_BASKET = [
-  new THREE.Vector3(2.45, GROUND_Y, -0.28),
-  new THREE.Vector3(1.45, GROUND_Y, -0.05),
-  new THREE.Vector3(0.95, GROUND_Y, 0.22),
+  new THREE.Vector3(8.8, GROUND_Y, -1.35),
+  new THREE.Vector3(5.6, GROUND_Y, -1.0),
+  new THREE.Vector3(3.2, GROUND_Y, 0.1),
+  new THREE.Vector3(1.55, GROUND_Y, 0.7),
 ];
 const FINDER_OUT = [
-  new THREE.Vector3(0.95, GROUND_Y, 0.22),
-  new THREE.Vector3(-0.55, GROUND_Y, -0.35),
-  new THREE.Vector3(-5.6, GROUND_Y, -1.2),
+  new THREE.Vector3(1.55, GROUND_Y, 0.7),
+  new THREE.Vector3(3.2, GROUND_Y, 0.1),
+  new THREE.Vector3(5.6, GROUND_Y, -1.0),
+  new THREE.Vector3(8.8, GROUND_Y, -1.35),
 ];
-const APPLE_LOOK = new THREE.Vector3(1.95, GROUND_Y, 0.72);
+const APPLE_LOOK = new THREE.Vector3(0.4, GROUND_Y, 0.85);
+const BASKET_SCALE = 0.8;
+const KEPT_APPLES = 6;
 
 function makeStoryApples() {
-  const spots = [
-    [1.28, 1.05], [1.70, 1.28], [2.14, 1.08], [2.58, 0.78],
-    [1.40, 0.48], [1.84, 0.22], [2.28, 0.42], [2.70, 0.18],
-    [1.64, 0.72], [2.08, 0.68],
+  const slots = [];
+  const ring = (count, r, y, phase) => {
+    for (let i = 0; i < count; i++) {
+      const a = phase + (i / count) * Math.PI * 2;
+      slots.push(new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r));
+    }
+  };
+  ring(5, 0.205, 0.05, 0.2);
+  ring(5, 0.235, 0.25, 0.8);
+  ring(4, 0.15, 0.42, 0.3);
+  // The first KEPT_APPLES stay in the basket. The rest fall in one pile behind the owner.
+  const spill = [
+    [0.12, 0.58], [0.48, 0.5], [0.8, 0.82], [0.32, 0.9],
+    [0.62, 1.16], [-0.12, 0.88], [0.08, 1.24], [0.95, 1.18],
   ];
-  const slots = [
-    [-0.12, 0.11, -0.08], [0.0, 0.11, -0.1], [0.12, 0.11, -0.08],
-    [-0.14, 0.11, 0.06], [0.0, 0.11, 0.08], [0.14, 0.11, 0.06],
-    [-0.08, 0.21, -0.02], [0.08, 0.21, -0.02], [0.0, 0.21, 0.08], [-0.02, 0.29, 0.0],
-  ];
-  spots.forEach((spot, i) => {
-    const apple = makeApple(APPLE_COLORS[i % APPLE_COLORS.length], 1.12);
+  slots.forEach((slot, i) => {
+    const apple = makeApple(APPLE_COLORS[i % APPLE_COLORS.length], 0.8);
     apple.visible = false;
-    apple.userData.spill = new THREE.Vector3(spot[0], GROUND_Y, spot[1]);
-    apple.userData.slot = new THREE.Vector3(slots[i][0], slots[i][1], slots[i][2]);
+    apple.userData.slot = slot;
+    if (i >= KEPT_APPLES) {
+      const [x, z] = spill[i - KEPT_APPLES];
+      apple.userData.spill = new THREE.Vector3(x, GROUND_Y, z);
+    }
     scene.add(apple);
     storyApples.push(apple);
   });
@@ -793,10 +1075,11 @@ function buildThreshingFloor(options = {}) {
     const x = Math.cos(angle) * 6.32;
     const z = Math.sin(angle) * 6.32;
 
-    // Leave entry/exit openings for the carrier and finder.
+    // Leave openings for the three roads: owner in (west), owner out (north), finder (east).
     const inEastGap = x > 5.0 && z > -2.3 && z < 0.2;
     const inWestGap = x < -4.2 && z > -2.1 && z < 2.2;
-    if (inEastGap || inWestGap) continue;
+    const inNorthGap = z < -4.5 && x > 0.3 && x < 2.9;
+    if (inEastGap || inWestGap || inNorthGap) continue;
 
     // Keep the front camera arc low so it never obscures the view.
     const frontArc = x > -1.0 && z > 2.2;
@@ -842,7 +1125,7 @@ function buildThreshingFloor(options = {}) {
   floorGroup.add(mainHeap);
 
   const sideHeap = makeGrainHeap(1.08, 0.76, grainMat, strawMat, rand);
-  sideHeap.position.set(3.25, GROUND_Y, -3.25);
+  sideHeap.position.set(4.0, GROUND_Y, -3.3);
   floorGroup.add(sideHeap);
 
   // Winnowing fork (mizreh) leaning against the main grain heap on platform 1 only;
@@ -859,10 +1142,10 @@ function buildThreshingFloor(options = {}) {
     [-4.35, -2.55, 0.95, 0.2, 0.14],
     [-3.95, -3.05, 1.05, 0.65, -0.18],
     [-0.25, -4.55, 1.0, 0.4, 0.12],
-    [0.28, -4.38, 0.92, 1.2, -0.15],
-    [1.45, -4.55, 0.98, 0.9, 0.1],
-    [4.65, -2.65, 0.96, 1.8, -0.12],
-    [4.48, -3.28, 1.04, 0.4, 0.16],
+    [-0.75, -4.75, 0.92, 1.2, -0.15],
+    [3.05, -4.75, 0.98, 0.9, 0.1],
+    [5.25, -2.75, 0.96, 1.8, -0.12],
+    [5.0, -3.45, 1.04, 0.4, 0.16],
   ];
   sheafSpots.forEach(([x, z, s, ry, rz]) => {
     const sheaf = makeWheatSheaf(s, grainMat, bandMat);
@@ -873,17 +1156,17 @@ function buildThreshingFloor(options = {}) {
 
   // Wooden threshing sledge (morag) resting behind the central action area.
   const sledge = makeThreshingSledge();
-  sledge.position.set(0.22, GROUND_Y, -3.35);
+  sledge.position.set(-0.5, GROUND_Y, -3.75);
   sledge.rotation.y = 0.32;
   floorGroup.add(sledge);
 
   // Filled burlap grain sacks grouped beside the heaps.
   const sack1 = makeGrainSack(1.0, burlapMat, ropeMat);
-  sack1.position.set(1.62, GROUND_Y, -3.82);
+  sack1.position.set(3.75, GROUND_Y, -2.0);
   floorGroup.add(sack1);
 
   const sack2 = makeGrainSack(0.86, burlapMat, ropeMat);
-  sack2.position.set(2.18, GROUND_Y, -3.62);
+  sack2.position.set(4.35, GROUND_Y, -2.05);
   sack2.rotation.z = -0.18;
   floorGroup.add(sack2);
 
@@ -892,13 +1175,13 @@ function buildThreshingFloor(options = {}) {
   sack3.rotation.z = 0.14;
   floorGroup.add(sack3);
 
-  return floorGroup;
+  return mergeStatic(floorGroup);
 }
 
 function makePlatformPedestal() {
   const g = new THREE.Group();
   const base = mesh(new THREE.CylinderGeometry(7.4, 7.8, 0.55, 64), mat(0x5a3a22, { roughness: 0.7 }), 0, -0.1, 0, false);
-  const rim = mesh(new THREE.TorusGeometry(7.35, 0.12, 10, 80), mat(0xb08a45, { metalness: 0.45, roughness: 0.4 }), 0, 0.18, 0, false);
+  const rim = mesh(new THREE.TorusGeometry(7.35, 0.12, 10, 80), mat(0x9b8562, { roughness: 0.95 }), 0, 0.18, 0, false);
   rim.rotation.x = Math.PI / 2;
   const earth = mesh(new THREE.CylinderGeometry(7.15, 7.15, 0.18, 64), mat(0x8a6a3c, { roughness: 0.95 }), 0, 0.16, 0, false);
   g.add(base, rim, earth);
@@ -951,8 +1234,7 @@ function makeWagon() {
   const sideR = mesh(new THREE.BoxGeometry(0.08, 0.38, 1.7), wood, -0.54, 0.84, 0.12);
   const back = mesh(new THREE.BoxGeometry(1.15, 0.38, 0.08), wood, 0, 0.84, 0.93);
   const front = mesh(new THREE.BoxGeometry(1.15, 0.28, 0.08), wood, 0, 0.8, -0.7);
-  const seat = mesh(new THREE.BoxGeometry(0.7, 0.08, 0.32), dark, 0, 0.98, -0.42);
-  g.add(bed, sideL, sideR, back, front, seat);
+  g.add(bed, sideL, sideR, back, front);
 
   const wheels = [];
   const spokeMat = mat(0x3a2412, { roughness: 0.9 });
@@ -1061,18 +1343,7 @@ function makeGrainClump(color = 0xe0b24a, seed = 1) {
     kernel.scale.setScalar(0.9 + rand() * 0.35);
     g.add(kernel);
   }
-  return g;
-}
-
-function makePocketBag() {
-  const g = new THREE.Group();
-  const cloth = mat(0x8a6234, { roughness: 0.9 });
-  const body = mesh(new THREE.SphereGeometry(0.16, 10, 8), cloth, 0, 0.12, 0);
-  body.scale.set(0.9, 1.15, 0.75);
-  const mouth = mesh(new THREE.CylinderGeometry(0.08, 0.11, 0.08, 8), cloth, 0, 0.28, 0, false);
-  g.add(body, mouth);
-  g.scale.setScalar(0.85);
-  return g;
+  return mergeStatic(g);
 }
 
 function p2(x, y, z) {
@@ -1110,6 +1381,8 @@ function buildTirutzPlatform() {
     clump.position.copy(p2(x, GROUND_Y, z));
     clump.visible = false;
     clump.userData.home = clump.position.clone();
+    // Slightly larger so the leftovers read clearly from a distance.
+    clump.userData.baseScale = 1.4;
     scene.add(clump);
     actors.leftGrain.push(clump);
   });
@@ -1123,28 +1396,193 @@ function buildTirutzPlatform() {
     actors.wagon.userData.grainLoad.add(loadClump);
     return loadClump;
   });
-  actors.driver = makePerson({ robe: 0x5a3d28, sash: 0xc4a15a, tall: 1.0 });
-  actors.grainFinder = makePerson({ robe: 0x3f4a38, sash: 0xb85a3a, beard: false, tall: 0.97 });
-  actors.pocketBag = makePocketBag();
   actors.wagon.visible = false;
-  actors.driver.visible = false;
-  actors.grainFinder.visible = false;
-  actors.pocketBag.visible = false;
-  scene.add(actors.wagon, actors.driver, actors.grainFinder, actors.pocketBag, actors.threshStick);
+  scene.add(actors.wagon, actors.threshStick);
 
   platform.visible = false;
 }
 
+function makeSky() {
+  const c = document.createElement("canvas");
+  c.width = 4;
+  c.height = 512;
+  const ctx = c.getContext("2d");
+  const grad = ctx.createLinearGradient(0, 0, 0, 512);
+  grad.addColorStop(0, "#5f93bd");
+  grad.addColorStop(0.38, "#86b2cf");
+  grad.addColorStop(0.45, "#c3d6d3");
+  grad.addColorStop(0.485, "#ecdcb4");
+  grad.addColorStop(0.5, HORIZON);
+  grad.addColorStop(1, HORIZON);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 4, 512);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.Mesh(
+    new THREE.SphereGeometry(140, 32, 24),
+    new THREE.MeshBasicMaterial({ map: tex, side: THREE.BackSide, fog: false, depthWrite: false, toneMapped: false })
+  );
+}
+
+function createFieldTexture() {
+  const c = document.createElement("canvas");
+  c.width = c.height = 512;
+  const ctx = c.getContext("2d");
+  const rand = createRng(77);
+  ctx.fillStyle = "#b39a5c";
+  ctx.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 9000; i++) {
+    const v = rand();
+    ctx.fillStyle = v > 0.6 ? "rgba(214, 188, 112, 0.35)" : v > 0.3 ? "rgba(122, 118, 60, 0.3)" : "rgba(104, 78, 40, 0.25)";
+    ctx.fillRect(rand() * 512, rand() * 512, 1.5 + rand() * 2, 3 + rand() * 7);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(40, 40);
+  tex.anisotropy = 4;
+  return tex;
+}
+
+function createRoadTexture() {
+  const c = document.createElement("canvas");
+  c.width = 128;
+  c.height = 256;
+  const ctx = c.getContext("2d");
+  const rand = createRng(55);
+  const grad = ctx.createLinearGradient(0, 0, 128, 0);
+  grad.addColorStop(0, "rgba(206, 176, 120, 0)");
+  grad.addColorStop(0.25, "rgba(206, 176, 120, 0.95)");
+  grad.addColorStop(0.75, "rgba(206, 176, 120, 0.95)");
+  grad.addColorStop(1, "rgba(206, 176, 120, 0)");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 256);
+  for (let i = 0; i < 500; i++) {
+    ctx.fillStyle = rand() > 0.5 ? "rgba(120, 88, 48, 0.2)" : "rgba(240, 218, 170, 0.25)";
+    ctx.fillRect(24 + rand() * 80, rand() * 256, 2, 3);
+  }
+  // Fade both ends so the road melts into the field.
+  ctx.globalCompositeOperation = "destination-in";
+  const fade = ctx.createLinearGradient(0, 0, 0, 256);
+  fade.addColorStop(0, "rgba(0,0,0,0)");
+  fade.addColorStop(0.3, "rgba(0,0,0,0.8)");
+  fade.addColorStop(0.85, "rgba(0,0,0,0.8)");
+  fade.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = fade;
+  ctx.fillRect(0, 0, 128, 256);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeOliveTree(rand) {
+  const tree = new THREE.Group();
+  const bark = mat(0x8f7252, { roughness: 0.95 });
+  const leafMats = [mat(0xa3b076, { roughness: 0.95 }), mat(0x8c9c62, { roughness: 0.95 })];
+  const trunk = mesh(new THREE.CylinderGeometry(0.14, 0.26, 1.3, 8), bark, 0, 0.65, 0);
+  trunk.rotation.z = (rand() - 0.5) * 0.25;
+  tree.add(trunk);
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const r = i === 0 ? 0 : 0.55;
+    const puff = mesh(new THREE.IcosahedronGeometry(0.62 + rand() * 0.25, 1), leafMats[i % 2], Math.cos(a) * r, 1.6 + rand() * 0.55, Math.sin(a) * r);
+    puff.scale.y = 0.75;
+    tree.add(puff);
+  }
+  return tree;
+}
+
+function makeHouse(w, h, d) {
+  const house = new THREE.Group();
+  const wall = mat(0xd9c19a, { roughness: 0.95 });
+  const dark = mat(0x4a3423);
+  house.add(mesh(new THREE.BoxGeometry(w, h, d), wall, 0, h / 2, 0));
+  house.add(mesh(new THREE.BoxGeometry(w + 0.16, 0.16, d + 0.16), mat(0xc4a77a), 0, h, 0));
+  house.add(mesh(new THREE.BoxGeometry(0.6, 1.1, 0.06), dark, -w * 0.18, 0.55, d / 2 + 0.01, false));
+  house.add(mesh(new THREE.BoxGeometry(0.4, 0.4, 0.06), dark, w * 0.25, h * 0.62, d / 2 + 0.01, false));
+  return house;
+}
+
+// Countryside shared by both platforms: fields, roads, olive trees, a village and hills.
+function buildScenery() {
+  const world = new THREE.Group();
+  const rand = createRng(2024);
+  const y = 0.14;
+  const midX = PLATFORM2_X / 2;
+
+  const field = mesh(new THREE.CircleGeometry(150, 64), new THREE.MeshStandardMaterial({ map: createFieldTexture(), roughness: 1 }), midX, y, 0, false);
+  field.rotation.x = -Math.PI / 2;
+  world.add(field);
+
+  const roadMat = new THREE.MeshStandardMaterial({ map: createRoadTexture(), transparent: true, roughness: 1, depthWrite: false });
+  [0, PLATFORM2_X].forEach((ox) => {
+    // West for the owner's arrival, north for the owner leaving, east for the finder.
+    [[-9.6, 1.0, Math.PI / 2, 5.4], [1.6, -14.5, 0, 17], [9.6, -1.35, Math.PI / 2, 5.4]].forEach(([x, z, turn, length]) => {
+      const road = mesh(new THREE.PlaneGeometry(2.6, length), roadMat, ox + x, y + 0.012, z, false);
+      road.rotation.set(-Math.PI / 2, 0, turn);
+      world.add(road);
+    });
+  });
+
+  for (let i = 0; i < 26; i++) {
+    const x = -20 + (i / 25) * 66 + (rand() - 0.5) * 2;
+    const z = -15 - rand() * 14;
+    // Keep the north roads clear.
+    if (Math.abs(x - 1.6) < 2.6 || Math.abs(x - 1.6 - PLATFORM2_X) < 2.6) continue;
+    const tree = makeOliveTree(rand);
+    tree.position.set(x, y, z);
+    tree.scale.setScalar(0.95 + rand() * 0.6);
+    tree.rotation.y = rand() * 6;
+    world.add(tree);
+  }
+
+  // Standing grain in the fields behind each floor.
+  const stalks = new THREE.InstancedMesh(new THREE.ConeGeometry(0.05, 0.8, 4), mat(0xd6b050, { roughness: 0.9 }), 1500);
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const e = new THREE.Euler();
+  const patches = [[-6.5, -10.2], [8.2, -10.0], [PLATFORM2_X - 6.5, -10.2], [PLATFORM2_X + 8.2, -10.0]];
+  for (let i = 0; i < 1500; i++) {
+    const [px, pz] = patches[i % patches.length];
+    q.setFromEuler(e.set((rand() - 0.5) * 0.25, 0, (rand() - 0.5) * 0.25));
+    m.compose(tmpA.set(px + (rand() - 0.5) * 8, y + 0.36, pz + (rand() - 0.5) * 2.6), q, tmpB.set(1, 0.8 + rand() * 0.5, 1));
+    stalks.setMatrixAt(i, m);
+  }
+  stalks.computeBoundingSphere();
+  world.add(stalks);
+
+  [0, PLATFORM2_X].forEach((ox) => {
+    [[-3.5, -27, 3, 2.2, 2.6], [-0.6, -29, 2.4, 3, 2.4], [5.2, -28, 3.2, 2.4, 2.6], [8.6, -30, 2.6, 2, 2.4]].forEach(([x, z, w, h, d]) => {
+      const house = makeHouse(w, h, d);
+      house.position.set(ox + x, y, z);
+      world.add(house);
+    });
+  });
+
+  const hillMat = [mat(0x9a9660, { roughness: 1 }), mat(0xa89a68, { roughness: 1 })];
+  for (let i = 0; i < 15; i++) {
+    const a = Math.PI * (1.02 + (i / 14) * 0.96);
+    const hill = mesh(new THREE.SphereGeometry(1, 28, 14), hillMat[i % 2], midX + Math.cos(a) * 66, y - 1, Math.sin(a) * 52, false);
+    hill.scale.set(15 + rand() * 9, 2.6 + rand() * 2.4, 9);
+    world.add(hill);
+  }
+  return mergeStatic(world);
+}
+
 function buildWorld() {
   scene = new THREE.Scene();
-  scene.background = new THREE.Color(0xc9955a);
-  scene.fog = new THREE.Fog(0xc9955a, 36, 68);
+  scene.fog = new THREE.Fog(HORIZON, 26, 92);
+  sky = makeSky();
+  scene.add(sky, buildScenery());
 
-  scene.add(new THREE.HemisphereLight(0xffe2b0, 0x6a4a28, 0.95));
-  sunLight = new THREE.DirectionalLight(0xffd7a0, 1.45);
+  scene.add(new THREE.HemisphereLight(0xdfeaf2, 0x8a6a40, 1.15));
+  sunLight = new THREE.DirectionalLight(0xffdca6, 2.3);
   sunLight.position.set(6, 12, 5);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(2048, 2048);
+  sunLight.shadow.radius = 5;
+  sunLight.shadow.bias = -0.0004;
+  sunLight.shadow.normalBias = 0.02;
   sunLight.shadow.camera.near = 1;
   sunLight.shadow.camera.far = 36;
   sunLight.shadow.camera.left = -10;
@@ -1157,18 +1595,18 @@ function buildWorld() {
   fill.position.set(-6, 5, -3);
   scene.add(fill);
 
-  scene.add(makePlatformPedestal(), buildThreshingFloor());
+  actors.platform1 = new THREE.Group();
+  actors.platform1.add(makePlatformPedestal(), buildThreshingFloor());
+  scene.add(actors.platform1);
 
   actors.idleGroup = scatterIdleApples();
   scene.add(actors.idleGroup);
 
-  actors.carrier = makePerson({ robe: 0x6d4a2c, sash: 0xc9a15a });
-  actors.finder = makePerson({ robe: 0x3d4c6b, sash: 0xb85a3a, beard: false, tall: 0.98 });
+  // The same two people act in both scenes.
+  actors.owner = makePerson("owner");
+  actors.finder = makePerson("finder");
   actors.basket = makeBasket();
-  actors.carrier.visible = false;
-  actors.finder.visible = false;
-  actors.basket.visible = false;
-  scene.add(actors.carrier, actors.finder, actors.basket);
+  scene.add(actors.owner, actors.finder, actors.basket);
   makeStoryApples();
   buildTirutzPlatform();
   aimSunAtActivePlatform();
@@ -1181,12 +1619,6 @@ function setIdleApples(visible, scale = 1) {
   });
 }
 
-function resetArms(person) {
-  person.userData.holding = false;
-  person.userData.armL.rotation.set(0, 0, 0.22);
-  person.userData.armR.rotation.set(0, 0, -0.22);
-}
-
 function updatePauseButton() {
   pauseBtn.disabled = !playing;
   pauseBtn.classList.toggle("active", paused && playing);
@@ -1196,34 +1628,14 @@ function updatePauseButton() {
 }
 
 function resetTirutzActors() {
-  if (!actors.wagon) return;
   actors.wagon.visible = false;
-  actors.driver.visible = false;
-  actors.grainFinder.visible = false;
-  actors.pocketBag.visible = false;
-  actors.driver.scale.setScalar(1);
-  actors.grainFinder.scale.setScalar(1);
-  resetArms(actors.driver);
-  resetArms(actors.grainFinder);
-  if (actors.standingWheat) {
-    actors.standingWheat.visible = true;
-    actors.standingWheat.userData.stalks.forEach((stalk) => {
-      stalk.scale.set(1, 1, 1);
-      stalk.rotation.x = 0;
-      stalk.rotation.z = stalk.userData.baseRotZ ?? 0;
-    });
-  }
-  if (actors.threshStick) {
-    actors.threshStick.visible = false;
-  }
-  [...(actors.takenGrain || []), ...(actors.leftGrain || [])].forEach((clump) => {
-    clump.visible = false;
+  actors.threshStick.visible = false;
+  setStandingWheatIdle();
+  [...actors.takenGrain, ...actors.leftGrain].forEach((clump) => {
     clump.position.copy(clump.userData.home);
-    clump.scale.setScalar(1);
+    clump.scale.setScalar(clump.userData.baseScale ?? 1);
   });
-  (actors.wagonGrain || []).forEach((clump) => {
-    clump.visible = false;
-  });
+  setWagonGrainCount(0);
   lastWagonX = WAGON_IN[0].x;
   lastWagonZ = WAGON_IN[0].z;
 }
@@ -1232,25 +1644,18 @@ function resetStory(opts = {}) {
   playing = false;
   paused = false;
   storyTime = 0;
-  captionShown = false;
-  thoughtWanted = false;
-  caption.hidden = true;
+  thoughtSpec = null;
+  wholeCase = false;
+  setHolding(false);
+  setVerdict(null);
+  bridgeCard.hidden = true;
+  hideCaption();
   thought.hidden = true;
   playBtn.disabled = false;
   playBtn.textContent = "Play";
   updatePauseButton();
   setIdleApples(true, 1);
-  actors.carrier.visible = false;
-  actors.finder.visible = false;
-  actors.basket.visible = false;
-  actors.basket.rotation.set(0, 0, 0);
-  actors.finder.scale.setScalar(1);
-  resetArms(actors.carrier);
-  resetArms(actors.finder);
-  storyApples.forEach((apple) => {
-    apple.visible = false;
-    apple.scale.setScalar(apple.userData.baseScale ?? 1);
-  });
+  hidePeople();
   resetTirutzActors();
   if (!opts.keepCamera && camera && controls) goToTopCamera(false);
 }
@@ -1269,325 +1674,85 @@ function togglePause() {
 }
 
 function startStory() {
-  if (playing) return;
+  if (playing && !holding) return;
+  setHolding(false);
+  setVerdict(null);
   playing = true;
   paused = false;
   storyTime = 0;
-  captionShown = false;
-  caption.hidden = true;
-  thought.hidden = true;
+  userZoomed = false;
+  thoughtSpec = null;
+  hideCaption();
   playBtn.disabled = true;
   updatePauseButton();
   goToNormalCamera(false);
 }
 
 function showCaption() {
-  captionShown = true;
+  proofText.hidden = activePlatform !== 1;
+  answerText.hidden = activePlatform !== 2;
   caption.hidden = false;
 }
 
-function hideCaption() {
-  captionShown = false;
-  caption.hidden = true;
-  thought.hidden = true;
+// verdict: "wrong" greys the scene and stamps it, "right" adds the check, null clears both.
+function setVerdict(verdict) {
+  wrongStamp.hidden = verdict !== "wrong";
+  rightStamp.hidden = verdict !== "right";
+  canvas.classList.toggle("rejected", verdict === "wrong");
 }
 
-function updateThoughtBubble() {
-  const thinker = activePlatform === 2 ? actors.grainFinder : actors.finder;
-  const showThought = activePlatform === 2 ? thoughtWanted : !caption.hidden;
-  if (!showThought || !thinker || !thinker.visible) {
+function setHolding(on) {
+  holding = on;
+  tirutzBtn.classList.toggle("next", on);
+  if (on) {
+    playBtn.disabled = false;
+    playBtn.textContent = "Replay";
+    pauseBtn.disabled = true;
+  }
+}
+
+function toggleStopAfterProof() {
+  stopAfterProof = !stopAfterProof;
+  stopBtn.classList.toggle("active", stopAfterProof);
+  stopBtn.setAttribute("aria-pressed", String(stopAfterProof));
+  stopBtn.textContent = stopAfterProof ? "■ Stop after scene 1 On" : "■ Stop after scene 1";
+}
+
+function hideCaption() {
+  caption.hidden = true;
+}
+
+function projectAbove(person, height, out) {
+  out.copy(person.position);
+  out.y += height * person.userData.tall;
+  out.project(camera);
+  if (out.z > 1) return false;
+  out.x = (out.x * 0.5 + 0.5) * window.innerWidth;
+  out.y = (-out.y * 0.5 + 0.5) * window.innerHeight;
+  return true;
+}
+
+function updateOverlays() {
+  [[actors.owner, ownerTag], [actors.finder, finderTag]].forEach(([person, tag]) => {
+    const shown = playing && person.visible && projectAbove(person, 1.78, tmpThought);
+    tag.hidden = !shown;
+    if (shown) tag.style.transform = `translate(${tmpThought.x}px, ${tmpThought.y}px) translate(-50%, -100%)`;
+  });
+
+  if (!thoughtSpec || !playing || !projectAbove(thoughtSpec.person, 1.78, tmpThought)) {
     thought.hidden = true;
     return;
   }
-
-  const tall = thinker.userData.tall ?? 1;
-  tmpThought.set(0.18 * tall, 1.62 * tall, 0.02 * tall);
-  thinker.localToWorld(tmpThought);
-  tmpThought.project(camera);
-
-  if (tmpThought.z > 1) {
-    thought.hidden = true;
-    return;
-  }
-
-  const x = (tmpThought.x * 0.5 + 0.5) * window.innerWidth;
-  const y = (-tmpThought.y * 0.5 + 0.5) * window.innerHeight;
+  const picture = thoughtSpec.kind === "basket";
+  thought.classList.toggle("picture", picture);
+  if (!picture && thoughtText.textContent !== thoughtSpec.text) thoughtText.textContent = thoughtSpec.text;
   thought.hidden = false;
+  // Keep the whole bubble on screen, clear of the title bar.
+  const half = thought.offsetWidth / 2 + 12;
+  const x = Math.min(window.innerWidth - half, Math.max(half, tmpThought.x));
+  const y = Math.max(thought.offsetHeight + 140, tmpThought.y);
   thought.style.left = `${x}px`;
   thought.style.top = `${y}px`;
-
-  const rect = thought.getBoundingClientRect();
-  let dx = 0;
-  let dy = 0;
-  if (rect.left < 12) dx = 12 - rect.left;
-  if (rect.right > window.innerWidth - 12) dx = window.innerWidth - 12 - rect.right;
-  if (rect.top < 12) dy = 12 - rect.top;
-  if (dx || dy) {
-    thought.style.left = `${x + dx}px`;
-    thought.style.top = `${y + dy}px`;
-  }
-}
-
-function placeApplesInBasket() {
-  const basketPos = actors.basket.position;
-  storyApples.forEach((apple) => {
-    apple.visible = true;
-    apple.position.copy(basketPos).add(apple.userData.slot);
-    apple.rotation.set(0, apple.userData.slot.x * 4, 0);
-  });
-}
-
-function placeSpilledApples() {
-  storyApples.forEach((apple) => {
-    apple.visible = true;
-    apple.position.copy(apple.userData.spill);
-    apple.rotation.set(0, apple.userData.spill.x, 0);
-  });
-}
-
-function placeTippedBasket() {
-  actors.basket.visible = true;
-  actors.basket.position.copy(BASKET_TIP.pos);
-  actors.basket.rotation.copy(BASKET_TIP.rot);
-}
-
-function holdBasket(person) {
-  person.userData.holding = true;
-  person.userData.armR.rotation.x = -0.9;
-  person.userData.armR.rotation.z = -0.55;
-  holdPoint(person, actors.basket.position);
-  actors.basket.visible = true;
-  actors.basket.rotation.set(0.08, person.rotation.y, 0.12);
-  placeApplesInBasket();
-}
-
-function lookAtApples(person) {
-  faceAlong(person, APPLE_LOOK.x - person.position.x, APPLE_LOOK.z - person.position.z);
-}
-
-function applyStory(s, t) {
-  const carrier = actors.carrier;
-  const finder = actors.finder;
-  const basket = actors.basket;
-
-  carrier.visible = false;
-  finder.visible = false;
-  basket.visible = false;
-  finder.scale.setScalar(1);
-  resetArms(carrier);
-  resetArms(finder);
-  storyApples.forEach((apple) => {
-    apple.visible = false;
-  });
-
-  if (s < 0.7) {
-    const k = 1 - s / 0.7;
-    setIdleApples(true, Math.max(0.001, k));
-    hideCaption();
-    return;
-  }
-
-  setIdleApples(false, 1);
-
-  let carrierMoving = false;
-  let finderMoving = false;
-  let carrierHolding = false;
-  let finderHolding = false;
-  let finderPacking = false;
-
-  if (s < 4.3) {
-    carrier.visible = true;
-    carrierMoving = followPath(carrier, CARRIER_IN, (s - 0.7) / 3.2);
-    holdBasket(carrier);
-    carrierHolding = true;
-    hideCaption();
-  } else if (s < 5.5) {
-    const u = (s - 4.3) / 1.2;
-    carrier.visible = true;
-    carrierMoving = followPath(carrier, CARRIER_SLIP, u);
-    if (u < 0.28) {
-      holdBasket(carrier);
-      basket.position.y -= u * 0.85;
-      basket.rotation.z = 0.12 + u * 1.5;
-      carrierHolding = true;
-    } else {
-      placeTippedBasket();
-      const spillU = Math.min(1, (u - 0.28) / 0.72);
-      storyApples.forEach((apple, i) => {
-        apple.visible = true;
-        tmpA.copy(BASKET_TIP.pos);
-        tmpA.y += 0.18;
-        apple.position.lerpVectors(tmpA, apple.userData.spill, spillU);
-        apple.position.y = GROUND_Y + Math.sin(spillU * Math.PI) * (0.5 + (i % 3) * 0.08);
-        if (spillU >= 1) apple.position.copy(apple.userData.spill);
-      });
-    }
-    hideCaption();
-  } else if (s < 8.2) {
-    carrier.visible = s < 8.0;
-    if (carrier.visible) {
-      carrierMoving = followPath(carrier, CARRIER_OUT, (s - 5.5) / 2.5);
-    }
-    placeTippedBasket();
-    placeSpilledApples();
-    hideCaption();
-  } else if (s < 11.0) {
-    finder.visible = true;
-    finderMoving = followPath(finder, FINDER_IN, (s - 8.2) / 2.8);
-    placeTippedBasket();
-    placeSpilledApples();
-    hideCaption();
-  } else if (s < 12.2) {
-    finder.visible = true;
-    finder.position.copy(FINDER_IN[FINDER_IN.length - 1]);
-    lookAtApples(finder);
-    placeTippedBasket();
-    placeSpilledApples();
-    showCaption();
-  } else if (s < 16.0) {
-    const packU = (s - 12.2) / 3.8;
-    const rightU = Math.min(1, packU * 2.2);
-    finder.visible = true;
-    finder.position.copy(FINDER_IN[FINDER_IN.length - 1]);
-    lookAtApples(finder);
-    finderPacking = true;
-    basket.visible = true;
-    basket.position.set(
-      BASKET_TIP.pos.x,
-      THREE.MathUtils.lerp(BASKET_TIP.pos.y, GROUND_Y, rightU),
-      BASKET_TIP.pos.z
-    );
-    basket.rotation.set(
-      BASKET_TIP.rot.x * (1 - rightU),
-      BASKET_TIP.rot.y * (1 - rightU),
-      BASKET_TIP.rot.z * (1 - rightU)
-    );
-    storyApples.forEach((apple, i) => {
-      const local = Math.min(1, Math.max(0, (packU - i * 0.07) / 0.3));
-      const end = tmpB.copy(basket.position).add(apple.userData.slot);
-      apple.visible = true;
-      apple.position.lerpVectors(apple.userData.spill, end, local);
-      apple.position.y += Math.sin(local * Math.PI) * 0.38;
-      if (local >= 1) apple.position.copy(end);
-    });
-    showCaption();
-  } else if (s < 17.0) {
-    finder.visible = true;
-    finderMoving = followPath(finder, FINDER_TO_BASKET, (s - 16.0) / 1.0);
-    basket.visible = true;
-    basket.position.copy(BASKET_TIP.pos);
-    basket.position.y = GROUND_Y;
-    basket.rotation.set(0, 0, 0);
-    placeApplesInBasket();
-    if (s >= 16.75) {
-      finder.position.copy(FINDER_TO_BASKET[FINDER_TO_BASKET.length - 1]);
-      holdBasket(finder);
-      finderHolding = true;
-      finderMoving = false;
-    }
-    showCaption();
-  } else if (s < 20.2) {
-    finder.visible = true;
-    finderMoving = followPath(finder, FINDER_OUT, (s - 17.0) / 3.2);
-    holdBasket(finder);
-    finderHolding = true;
-    showCaption();
-  } else {
-    if (repeating) {
-      storyTime = 0;
-      captionShown = false;
-      caption.hidden = true;
-      thought.hidden = true;
-      setIdleApples(true, 1);
-      return;
-    }
-    resetStory();
-    return;
-  }
-
-  if (carrier.visible) walkBob(carrier, t, carrierMoving);
-  if (finder.visible) {
-    walkBob(finder, t, finderMoving);
-    if (finderPacking) {
-      finder.position.y = GROUND_Y - 0.08;
-      finder.userData.armR.rotation.x = -0.55 - Math.sin(s * 6) * 0.28;
-      finder.userData.armL.rotation.x = -0.35 + Math.sin(s * 6) * 0.18;
-    }
-  }
-  if (carrierHolding) {
-    carrier.userData.holding = true;
-    carrier.userData.armR.rotation.x = -0.9;
-    carrier.userData.armR.rotation.z = -0.55;
-  }
-  if (finderHolding) {
-    finder.userData.holding = true;
-    finder.userData.armR.rotation.x = -0.9;
-    finder.userData.armR.rotation.z = -0.55;
-  }
-}
-
-const WAGON_IN = [
-  p2(-8.7, GROUND_Y, 1.35),
-  p2(-4.4, GROUND_Y, 2.2),
-  p2(-0.2, GROUND_Y, 2.2),
-  p2(1.9, GROUND_Y, 0.0),
-  p2(3.15, GROUND_Y, -0.1),
-];
-const WAGON_OUT = [
-  p2(3.15, GROUND_Y, -0.1),
-  p2(7.0, GROUND_Y, -0.42),
-  p2(11.4, GROUND_Y, -0.82),
-];
-const DRIVER_DISMOUNT = [
-  p2(3.15, GROUND_Y, -0.1),
-  p2(2.35, GROUND_Y, 0.72),
-];
-const DRIVER_TO_WHEAT = [
-  p2(2.35, GROUND_Y, 0.72),
-  p2(1.7, GROUND_Y, 0.42),
-  p2(1.15, GROUND_Y, 0.62),
-];
-const DRIVER_TO_WAGON = [
-  p2(1.15, GROUND_Y, 0.62),
-  p2(1.85, GROUND_Y, 0.28),
-  p2(2.35, GROUND_Y, 0.72),
-];
-const GRAIN_FINDER_IN = [
-  p2(-6.5, GROUND_Y, -1.25),
-  p2(-2.4, GROUND_Y, -0.55),
-  p2(1.25, GROUND_Y, 0.18),
-];
-const GRAIN_FINDER_OUT = [
-  p2(1.25, GROUND_Y, 0.18),
-  p2(-2.2, GROUND_Y, -0.45),
-  p2(-6.8, GROUND_Y, -1.15),
-];
-const WHEAT_LOOK = p2(0.05, GROUND_Y, 0.0);
-
-function placeRider(person, wagon, localX, localY, localZ) {
-  tmpHold.set(localX, localY, localZ);
-  tmpHold.applyAxisAngle(Y_AXIS, wagon.rotation.y);
-  person.position.copy(wagon.position).add(tmpHold);
-  person.rotation.y = wagon.rotation.y;
-}
-
-function holdThreshStick(person, swing = 0) {
-  person.userData.holding = true;
-  person.userData.armR.rotation.x = -0.85 + swing;
-  person.userData.armR.rotation.z = -0.35;
-  tmpHold.set(-0.4 * person.userData.tall, 0.92 * person.userData.tall, -0.18);
-  tmpHold.applyAxisAngle(Y_AXIS, person.rotation.y);
-  actors.threshStick.visible = true;
-  actors.threshStick.position.copy(person.position).add(tmpHold);
-  actors.threshStick.rotation.set(0.55 + swing, person.rotation.y, -0.85);
-}
-
-function holdPocketBag(person) {
-  tmpHold.set(-0.36 * person.userData.tall, 0.52 * person.userData.tall, 0.1);
-  tmpHold.applyAxisAngle(Y_AXIS, person.rotation.y);
-  actors.pocketBag.visible = true;
-  actors.pocketBag.position.copy(person.position).add(tmpHold);
-  actors.pocketBag.rotation.y = person.rotation.y;
 }
 
 function animateWagon(moving, t) {
@@ -1630,7 +1795,7 @@ function setWheatThresh(u) {
   const grainU = Math.min(1, Math.max(0, (u - 0.22) / 0.78));
   [...actors.takenGrain, ...actors.leftGrain].forEach((clump) => {
     clump.visible = grainU > 0.04;
-    clump.scale.setScalar(Math.max(0.08, grainU));
+    clump.scale.setScalar(Math.max(0.08, grainU) * (clump.userData.baseScale ?? 1));
     clump.position.copy(clump.userData.home);
   });
 }
@@ -1639,7 +1804,7 @@ function showAllGrain() {
   actors.standingWheat.visible = false;
   [...actors.takenGrain, ...actors.leftGrain].forEach((clump) => {
     clump.visible = true;
-    clump.scale.setScalar(1);
+    clump.scale.setScalar(clump.userData.baseScale ?? 1);
     clump.position.copy(clump.userData.home);
   });
 }
@@ -1651,7 +1816,7 @@ function showLeftGrainOnly() {
   });
   actors.leftGrain.forEach((clump) => {
     clump.visible = true;
-    clump.scale.setScalar(1);
+    clump.scale.setScalar(clump.userData.baseScale ?? 1);
     clump.position.copy(clump.userData.home);
   });
 }
@@ -1662,259 +1827,454 @@ function setWagonGrainCount(count) {
   });
 }
 
-function applyTirutzStory(s, t) {
-  const wagon = actors.wagon;
-  const driver = actors.driver;
-  const finder = actors.grainFinder;
+const spilledApples = () => storyApples.slice(KEPT_APPLES);
 
-  wagon.visible = false;
-  driver.visible = false;
-  finder.visible = false;
-  actors.pocketBag.visible = false;
-  finder.scale.setScalar(1);
-  resetArms(driver);
-  resetArms(finder);
-  setWagonGrainCount(0);
-  thoughtWanted = false;
+function slotWorld(apple, out) {
+  return actors.basket.localToWorld(out.copy(apple.userData.slot));
+}
 
-  if (s < 0.45) {
-    setStandingWheatIdle();
-    [...actors.takenGrain, ...actors.leftGrain].forEach((clump) => {
-      clump.visible = false;
+// The basket rides on the owner's back. extraTilt tips its mouth backward.
+function carryBasket(owner, extraTilt = 0) {
+  const d = owner.userData;
+  d.straps.visible = true;
+  setLimb(d.armL, 0.35, 2.0, 0.2);
+  setLimb(d.armR, 0.35, 2.0, 0.2);
+  const basket = actors.basket;
+  basket.visible = true;
+  basket.rotation.order = "YXZ";
+  basket.rotation.set(0.08 + extraTilt, owner.rotation.y, 0);
+  basket.position.copy(owner.localToWorld(tmpHold.set(0, 0.72 + d.rig.position.y, 0.55)));
+  basket.updateMatrixWorld();
+}
+
+function showApplesInBasket(apples) {
+  apples.forEach((apple) => {
+    apple.visible = true;
+    slotWorld(apple, apple.position);
+    apple.rotation.set(0.2, apple.userData.slot.x * 9, 0.15);
+  });
+}
+
+function showSpilledApples() {
+  spilledApples().forEach((apple, i) => {
+    apple.visible = true;
+    apple.position.copy(apple.userData.spill);
+    apple.rotation.set(0, i * 1.3, 0);
+  });
+}
+
+// Moves items one by one from the ground into the finder's shoulder bag.
+function gatherIntoBag(finder, items, homeKey, u) {
+  finder.updateMatrixWorld(true);
+  finder.userData.bag.getWorldPosition(tmpB);
+  let gathered = 0;
+  const step = 0.72 / items.length;
+  items.forEach((item, i) => {
+    const k = clamp01((u - i * step) / 0.26);
+    const e = smooth01(k);
+    item.visible = k < 1;
+    item.position.lerpVectors(item.userData[homeKey], tmpB, e);
+    item.position.y += Math.sin(e * Math.PI) * 0.3;
+    item.scale.setScalar((item.userData.baseScale ?? 1) * (1 - 0.6 * smooth01((k - 0.55) / 0.45)));
+    gathered += k;
+  });
+  setBagFill(finder, gathered / items.length);
+}
+
+function setBagFill(finder, fill) {
+  finder.userData.bag.scale.set(0.8 + fill * 0.55, 0.8 + fill * 0.45, 0.8 + fill * 0.5);
+}
+
+function finderPicksUp(finder, s, start, end) {
+  const amount = smooth01((s - start) / 0.45) * smooth01((end - s) / 0.45);
+  crouch(finder, amount, Math.sin((s - start) * 7) * 0.5 + 0.5);
+}
+
+function setActivePlatform(n) {
+  actors.platform1.visible = true;
+  if (n === 2) revealPlatform2();
+  activePlatform = n;
+  updateTirutzButton();
+}
+
+// The proof has just been rejected: loop it, hold it, or carry on into the answer.
+function finishProof() {
+  if (stopAfterProof && repeating) {
+    storyTime = 0;
+    setVerdict(null);
+    hideCaption();
+  } else if (stopAfterProof) {
+    storyTime = PROOF.end;
+    if (!holding) setHolding(true);
+  } else {
+    bridgeToAnswer();
+  }
+}
+
+// Glides from the rejected proof to the threshing floor while Rav Ukva bar Hama's words show.
+function bridgeToAnswer() {
+  setHolding(false);
+  setVerdict(null);
+  hideCaption();
+  hidePeople();
+  thoughtSpec = null;
+  paused = false;
+  wholeCase = true;
+  userZoomed = false;
+  setActivePlatform(2);
+  resetTirutzActors();
+  storyTime = -BRIDGE_SECONDS;
+  bridgeCard.hidden = false;
+  playBtn.disabled = true;
+  updatePauseButton();
+  const shot = shotAt(0);
+  const target = new THREE.Vector3(shot.x, shot.y, shot.z);
+  const angle = tmpA.copy(NORMAL_CAM_POS).sub(NORMAL_CAM_TARGET).setLength(shot.distance);
+  startCamTween(target.clone().add(angle), target, BRIDGE_SECONDS);
+}
+
+function finishAnswer() {
+  const again = repeating;
+  const fromStart = wholeCase;
+  if (!again) {
+    resetStory({ keepCamera: true });
+    if (fromStart) {
+      setActivePlatform(1);
+      setIdleApples(true, 1);
+    }
+    goToTopCamera(false);
+    return;
+  }
+  resetStory({ keepCamera: true });
+  if (fromStart) setActivePlatform(1);
+  startStory();
+}
+
+function hidePeople() {
+  [actors.owner, actors.finder].forEach((person) => {
+    person.visible = false;
+    resetPose(person);
+  });
+  actors.basket.visible = false;
+  storyApples.forEach((apple) => {
+    apple.visible = false;
+    apple.scale.setScalar(apple.userData.baseScale);
+  });
+}
+
+// Scene 1, the proof: the owner doesn't know the pile fell.
+const PROOF = { ownerIn: 0.7, stumble: 5.6, ownerOut: 7.1, empty: 12.4, finderIn: 13.0, find: 17.4, gather: 19.4, leave: 23.6, reject: 25.5, gone: 28.0, end: 31.5 };
+const BRIDGE_SECONDS = 3.6;
+
+function applyStory(now) {
+  const T = PROOF;
+  if (now >= T.end) {
+    finishProof();
+    if (activePlatform === 2) return;
+  }
+  // From the rejection on, the scene stays frozen on the finder leaving with the apples.
+  const rejected = now >= T.reject && (now < T.end || holding);
+  const s = Math.min(rejected ? T.reject : now, storyTime);
+  setVerdict(rejected ? "wrong" : null);
+  const { owner, finder } = actors;
+  hidePeople();
+  thoughtSpec = null;
+
+  if (s < T.ownerIn) {
+    setIdleApples(true, Math.max(0.001, 1 - s / T.ownerIn));
+    hideCaption();
+    return;
+  }
+  setIdleApples(false, 1);
+  if (s >= T.gather) showCaption();
+  else hideCaption();
+
+  if (s < T.stumble) {
+    owner.visible = true;
+    walkAlong(owner, OWNER_IN, (s - T.ownerIn) / (T.stumble - T.ownerIn));
+    carryBasket(owner);
+    showApplesInBasket(storyApples);
+  } else if (s < T.ownerOut) {
+    const u = (s - T.stumble) / (T.ownerOut - T.stumble);
+    owner.visible = true;
+    walkAlong(owner, OWNER_STUMBLE, u);
+    const jolt = Math.sin(clamp01(u / 0.65) * Math.PI);
+    owner.userData.torso.rotation.x = -0.05 - jolt * 0.3;
+    carryBasket(owner, jolt * 0.75);
+    showApplesInBasket(storyApples.slice(0, KEPT_APPLES));
+    spilledApples().forEach((apple, i) => {
+      const k = clamp01((u - 0.12 - i * 0.035) / 0.5);
+      const from = slotWorld(apple, tmpA);
+      const to = apple.userData.spill;
+      apple.visible = true;
+      apple.position.lerpVectors(from, to, 1 - (1 - k) * (1 - k));
+      const drop = clamp01(k / 0.7);
+      const bounce = k > 0.7 ? Math.sin(((k - 0.7) / 0.3) * Math.PI) * 0.07 : 0;
+      apple.position.y = THREE.MathUtils.lerp(from.y, GROUND_Y, drop * drop) + bounce;
+      apple.rotation.set((1 - k) * 5, i * 1.3, (1 - k) * 3);
     });
-    actors.threshStick.visible = false;
+  } else if (s < T.empty) {
+    const u = (s - T.ownerOut) / (T.empty - T.ownerOut);
+    owner.visible = true;
+    walkAlong(owner, OWNER_OUT, u);
+    carryBasket(owner);
+    showApplesInBasket(storyApples.slice(0, KEPT_APPLES));
+    showSpilledApples();
+    if (u > 0.04 && u < 0.86) thoughtSpec = { person: owner, kind: "basket" };
+  } else if (s < T.finderIn) {
+    showSpilledApples();
+  } else if (s < T.find) {
+    finder.visible = true;
+    walkAlong(finder, FINDER_IN, (s - T.finderIn) / (T.find - T.finderIn));
+    showSpilledApples();
+  } else if (s < T.gather) {
+    finder.visible = true;
+    standAt(finder, FINDER_IN);
+    turnToward(finder, APPLE_LOOK, (s - T.find) / 0.5);
+    finder.userData.head.rotation.x = -0.35 * smooth01((s - T.find) / 0.5);
+    idleBreath(finder, s);
+    showSpilledApples();
+    if (s > T.find + 0.35) thoughtSpec = { person: finder, kind: "text", text: KEEP_IT };
+  } else if (s < T.leave) {
+    finder.visible = true;
+    standAt(finder, FINDER_IN);
+    turnToward(finder, APPLE_LOOK, 1);
+    finderPicksUp(finder, s, T.gather, T.leave);
+    gatherIntoBag(finder, spilledApples(), "spill", (s - T.gather - 0.3) / (T.leave - T.gather - 0.6));
+    thoughtSpec = { person: finder, kind: "text", text: KEEP_IT };
+  } else if (s < T.gone) {
+    const turn = 0.6;
+    finder.visible = true;
+    finderLeaves(finder, FINDER_OUT, APPLE_LOOK, s - T.leave, turn, T.gone - T.leave);
+    if (!rejected) thoughtSpec = { person: finder, kind: "text", text: KEEP_IT };
+  }
+}
+
+function finderLeaves(finder, path, look, elapsed, turn, total) {
+  if (elapsed < turn) {
+    standAt(finder, path, false);
+    const away = tmpThought.copy(path[1]);
+    finder.rotation.y = yawToward(finder, look);
+    turnToward(finder, away, elapsed / turn);
+  } else {
+    walkAlong(finder, path, (elapsed - turn) / (total - turn));
+  }
+  setBagFill(finder, 1);
+}
+
+// Scene 2, the answer: the owner sees the leftover grain and leaves it knowingly.
+const ANSWER = {
+  wagonIn: 0.45, dismount: 5.0, toWheat: 5.7, thresh: 6.4, gather: 10.0, load: 11.3, lookBack: 13.0,
+  mount: 16.8, wagonOut: 17.6, empty: 22.4, finderIn: 23.0, find: 27.4, pick: 29.4, leave: 33.6, gone: 38.0, end: 51,
+};
+const WAGON_IN = [
+  p2(-10.5, GROUND_Y, 0.9),
+  p2(-6.4, GROUND_Y, 1.3),
+  p2(-2.6, GROUND_Y, 2.5),
+  p2(0.9, GROUND_Y, 2.75),
+  p2(2.75, GROUND_Y, 1.7),
+  p2(3.0, GROUND_Y, 0.35),
+];
+const WAGON_OUT = [
+  p2(3.0, GROUND_Y, 0.35),
+  p2(2.85, GROUND_Y, -0.9),
+  p2(1.95, GROUND_Y, -2.7),
+  p2(1.6, GROUND_Y, -5.0),
+  p2(1.6, GROUND_Y, -10.5),
+];
+const OWNER_TO_WHEAT = [
+  p2(2.05, GROUND_Y, 0.85),
+  p2(1.85, GROUND_Y, 0.75),
+  p2(1.62, GROUND_Y, 0.6),
+];
+const OWNER_TO_WAGON = [
+  p2(1.62, GROUND_Y, 0.6),
+  p2(1.85, GROUND_Y, 0.75),
+  p2(2.05, GROUND_Y, 0.85),
+];
+const GRAIN_FINDER_IN = [
+  p2(8.8, GROUND_Y, -1.35),
+  p2(5.6, GROUND_Y, -1.0),
+  p2(3.2, GROUND_Y, 0.0),
+  p2(1.35, GROUND_Y, 0.35),
+];
+const GRAIN_FINDER_OUT = [...GRAIN_FINDER_IN].reverse();
+const WHEAT_LOOK = p2(0.05, GROUND_Y, 0.0);
+const WAGON_LOOK = p2(3.0, GROUND_Y, 0.8);
+
+function rideWagon(person, wagon) {
+  tmpHold.set(0, 0.68, -0.22).applyAxisAngle(Y_AXIS, wagon.rotation.y);
+  person.position.copy(wagon.position).add(tmpHold);
+  person.rotation.y = wagon.rotation.y;
+  // Hands forward on the reins.
+  setLimb(person.userData.armL, 0.75, 0.6, 0.02);
+  setLimb(person.userData.armR, 0.75, 0.6, 0.02);
+}
+
+// strike: 0 = stick raised, 1 = stick on the wheat, null = carried upright.
+function holdThreshStick(person, strike = null) {
+  const d = person.userData;
+  const stick = actors.threshStick;
+  let tilt = -0.12;
+  if (strike === null) {
+    setLimb(d.armR, 0.5, 0.8, 0.2);
+  } else {
+    setLimb(d.armR, THREE.MathUtils.lerp(2.3, 0.85, strike), 0.35, 0.05);
+    setLimb(d.armL, THREE.MathUtils.lerp(2.1, 0.8, strike), 0.5, -0.12);
+    d.torso.rotation.x = THREE.MathUtils.lerp(0.06, -0.42, strike);
+    tilt = THREE.MathUtils.lerp(0.35, -1.72, strike);
+  }
+  person.updateMatrixWorld(true);
+  d.armR.userData.hand.getWorldPosition(tmpHold);
+  stick.visible = true;
+  stick.rotation.order = "YXZ";
+  stick.rotation.set(tilt, person.rotation.y, 0);
+  stick.position.set(0, -0.35, 0).applyEuler(stick.rotation).add(tmpHold);
+  if (strike === null) stick.position.y = Math.max(person.position.y, stick.position.y);
+}
+
+function applyTirutzStory(s) {
+  const T = ANSWER;
+  bridgeCard.hidden = !wholeCase || s > 2.4;
+  setVerdict(s >= T.leave + 1 ? "right" : null);
+  const { wagon, owner, finder } = actors;
+  hidePeople();
+  wagon.visible = false;
+  actors.threshStick.visible = false;
+  setWagonGrainCount(0);
+  thoughtSpec = null;
+
+  if (s < T.wagonIn) {
+    setStandingWheatIdle();
     lastWagonX = WAGON_IN[0].x;
     lastWagonZ = WAGON_IN[0].z;
     hideCaption();
     return;
   }
+  if (s >= T.leave) showCaption();
+  else hideCaption();
 
-  let wagonMoving = false;
-  let driverMoving = false;
-  let finderMoving = false;
-  let driverSitting = false;
-  let driverOnHorse = false;
-  let driverHoldingStick = false;
-  let driverGathering = false;
-  let threshSwing = 0;
+  // Props first: wheat, loose grain and wagon.
+  if (s < T.thresh) setStandingWheatIdle();
+  else if (s < T.gather) setWheatThresh((s - T.thresh) / (T.gather - T.thresh));
+  else if (s < T.load) showAllGrain();
+  else showLeftGrainOnly();
 
-  if (s < 4.2) {
+  if (s < T.empty) {
     wagon.visible = true;
-    driver.visible = true;
-    wagonMoving = followPath(wagon, WAGON_IN, (s - 0.45) / 3.75);
-    placeRider(driver, wagon, 0, 0.78, -0.28);
-    driverSitting = true;
-    holdThreshStick(driver);
-    driverHoldingStick = true;
-    setStandingWheatIdle();
-    hideCaption();
-  } else if (s < 5.0) {
-    const u = (s - 4.2) / 0.8;
-    wagon.visible = true;
-    wagon.position.copy(WAGON_IN[WAGON_IN.length - 1]);
-    faceAlong(wagon, 1, -0.08);
-    driver.visible = true;
-    driverMoving = followPath(driver, DRIVER_DISMOUNT, u);
-    holdThreshStick(driver);
-    driverHoldingStick = true;
-    setStandingWheatIdle();
-    hideCaption();
-  } else if (s < 6.5) {
-    wagon.visible = true;
-    wagon.position.copy(WAGON_IN[WAGON_IN.length - 1]);
-    faceAlong(wagon, 1, -0.08);
-    driver.visible = true;
-    driver.position.copy(DRIVER_DISMOUNT[DRIVER_DISMOUNT.length - 1]);
-    faceAlong(driver, WHEAT_LOOK.x - driver.position.x, WHEAT_LOOK.z - driver.position.z);
-    holdThreshStick(driver);
-    driverHoldingStick = true;
-    setStandingWheatIdle();
-    hideCaption();
-  } else if (s < 7.6) {
-    wagon.visible = true;
-    wagon.position.copy(WAGON_IN[WAGON_IN.length - 1]);
-    faceAlong(wagon, 1, -0.08);
-    driver.visible = true;
-    driverMoving = followPath(driver, DRIVER_TO_WHEAT, (s - 6.5) / 1.1);
-    holdThreshStick(driver);
-    driverHoldingStick = true;
-    setStandingWheatIdle();
-    hideCaption();
-  } else if (s < 11.2) {
-    const u = (s - 7.6) / 3.6;
-    wagon.visible = true;
-    wagon.position.copy(WAGON_IN[WAGON_IN.length - 1]);
-    faceAlong(wagon, 1, -0.08);
-    driver.visible = true;
-    driver.position.copy(DRIVER_TO_WHEAT[DRIVER_TO_WHEAT.length - 1]);
-    faceAlong(driver, WHEAT_LOOK.x - driver.position.x, WHEAT_LOOK.z - driver.position.z);
-    threshSwing = Math.sin(s * 11) * 0.85;
-    holdThreshStick(driver, threshSwing);
-    driverHoldingStick = true;
-    setWheatThresh(u);
-    hideCaption();
-  } else if (s < 13.7) {
-    const u = (s - 11.2) / 2.5;
-    wagon.visible = true;
-    wagon.position.copy(WAGON_IN[WAGON_IN.length - 1]);
-    faceAlong(wagon, 1, -0.08);
-    driver.visible = true;
-    showAllGrain();
-    if (u < 0.45) {
-      holdThreshStick(driver);
-      driverHoldingStick = true;
-      driverGathering = true;
-      driver.position.copy(DRIVER_TO_WHEAT[DRIVER_TO_WHEAT.length - 1]);
-      faceAlong(driver, WHEAT_LOOK.x - driver.position.x, WHEAT_LOOK.z - driver.position.z);
-      driver.userData.armR.rotation.x = -0.7 - Math.sin(s * 7) * 0.25;
-      driver.userData.armL.rotation.x = -0.45 + Math.sin(s * 7) * 0.18;
-      actors.takenGrain.forEach((clump, i) => {
-        const local = Math.min(1, Math.max(0, (u / 0.45 - i * 0.06) / 0.45));
-        clump.position.lerpVectors(clump.userData.home, driver.position, local * 0.65);
-        clump.position.y = GROUND_Y + Math.sin(local * Math.PI) * 0.28 + local * 0.45;
-      });
-    } else {
-      driverMoving = followPath(driver, DRIVER_TO_WAGON, (u - 0.45) / 0.55);
-      holdThreshStick(driver);
-      driverHoldingStick = true;
-      const loadU = (u - 0.45) / 0.55;
-      let loadedCount = 0;
-      actors.takenGrain.forEach((clump, i) => {
-        const local = Math.min(1, Math.max(0, (loadU - i * 0.06) / 0.4));
-        tmpA.copy(driver.position);
-        tmpA.y += 0.7;
-        tmpB.copy(wagon.position);
-        tmpB.y += 0.88;
-        clump.visible = local < 1;
-        if (local >= 1) loadedCount += 1;
-        clump.position.lerpVectors(tmpA, tmpB, local);
-        clump.position.y += Math.sin(local * Math.PI) * 0.35;
-      });
-      setWagonGrainCount(loadedCount);
-    }
-    actors.leftGrain.forEach((clump) => {
-      clump.visible = true;
-      clump.position.copy(clump.userData.home);
+    if (s < T.dismount) followPath(wagon, WAGON_IN, 1 - Math.pow(1 - (s - T.wagonIn) / (T.dismount - T.wagonIn), 1.35));
+    else if (s < T.wagonOut) followPath(wagon, WAGON_IN, 1);
+    else followPath(wagon, WAGON_OUT, Math.pow((s - T.wagonOut) / (T.empty - T.wagonOut), 1.3));
+    animateWagon(s < T.dismount || s >= T.wagonOut, s);
+    owner.visible = true;
+  }
+
+  if (s < T.dismount) {
+    rideWagon(owner, wagon);
+  } else if (s < T.toWheat) {
+    rideWagon(owner, wagon);
+    stepBetween(owner, OWNER_TO_WHEAT[0], (s - T.dismount) / (T.toWheat - T.dismount));
+  } else if (s < T.thresh) {
+    walkAlong(owner, OWNER_TO_WHEAT, (s - T.toWheat) / (T.thresh - T.toWheat));
+    holdThreshStick(owner);
+  } else if (s < T.gather) {
+    standAt(owner, OWNER_TO_WHEAT);
+    turnToward(owner, WHEAT_LOOK, 1);
+    const beat = ((s - T.thresh) * 1.4) % 1;
+    holdThreshStick(owner, beat < 0.6 ? 1 - smooth01(beat / 0.6) : Math.pow((beat - 0.6) / 0.4, 2));
+  } else if (s < T.load) {
+    const u = (s - T.gather) / (T.load - T.gather);
+    standAt(owner, OWNER_TO_WHEAT);
+    turnToward(owner, WHEAT_LOOK, 1);
+    owner.userData.torso.rotation.x = -0.5 * Math.sin(u * Math.PI);
+    setLimb(owner.userData.armL, 1.1, 0.5, -0.05);
+    setLimb(owner.userData.armR, 1.1, 0.5, -0.05);
+    armfulPoint(owner, tmpB);
+    actors.takenGrain.forEach((clump, i) => {
+      const k = smooth01((u - i * 0.06) / 0.5);
+      clump.position.lerpVectors(clump.userData.home, tmpB, k);
+      clump.position.y += Math.sin(k * Math.PI) * 0.25;
     });
-    hideCaption();
-  } else if (s < 14.6) {
-    wagon.visible = true;
-    wagon.position.copy(WAGON_IN[WAGON_IN.length - 1]);
-    faceAlong(wagon, 1, -0.08);
+  } else if (s < T.lookBack) {
+    const u = (s - T.load) / (T.lookBack - T.load);
+    walkAlong(owner, OWNER_TO_WAGON, u / 0.4);
+    if (u > 0.4) turnToward(owner, WAGON_LOOK, (u - 0.4) / 0.15);
+    setLimb(owner.userData.armL, 1.1, 0.5, -0.05);
+    setLimb(owner.userData.armR, 1.1, 0.5, -0.05);
+    armfulPoint(owner, tmpA);
+    tmpB.copy(wagon.position);
+    tmpB.y += 0.9;
+    let loaded = 0;
+    actors.takenGrain.forEach((clump, i) => {
+      const k = clamp01((u - 0.5 - i * 0.03) / 0.28);
+      clump.visible = k < 1;
+      if (k >= 1) loaded += 1;
+      clump.position.lerpVectors(tmpA, tmpB, k);
+      clump.position.y += Math.sin(k * Math.PI) * 0.35;
+    });
+    setWagonGrainCount(loaded);
+  } else if (s < T.mount) {
+    // The deliberate beat: turn back, see what is left, wave it off.
+    const e = s - T.lookBack;
+    standAt(owner, OWNER_TO_WAGON);
+    owner.rotation.y = yawToward(owner, WAGON_LOOK);
+    turnToward(owner, WHEAT_LOOK, e / 0.7);
+    if (e > 3.2) turnToward(owner, WAGON_LOOK, (e - 3.2) / 0.6);
+    owner.userData.head.rotation.x = -0.3 * smooth01(e / 0.7) * smooth01((3.4 - e) / 0.4);
+    idleBreath(owner, s);
+    const wave = smooth01((e - 1.5) / 0.35) * smooth01((3.1 - e) / 0.35);
+    setLimb(owner.userData.armR, 0.04 + wave * 1.25, 0.18 + wave * (0.45 + Math.sin(e * 9) * 0.3), 0.14 + wave * 0.15);
     setWagonGrainCount(actors.wagonGrain.length);
-    driver.visible = true;
-    placeRider(driver, wagon, 0.34, 0.96, -1.72);
-    driverOnHorse = true;
-    holdThreshStick(driver);
-    driverHoldingStick = true;
-    showLeftGrainOnly();
-    hideCaption();
-  } else if (s < 17.6) {
-    wagon.visible = true;
-    driver.visible = true;
-    wagonMoving = followPath(wagon, WAGON_OUT, (s - 14.6) / 3.0);
+    if (e > 0.5) thoughtSpec = { person: owner, kind: "text", text: LEAVE_IT };
+  } else if (s < T.empty) {
+    rideWagon(owner, wagon);
+    if (s < T.wagonOut) stepBetween(owner, OWNER_TO_WAGON[2], 1 - (s - T.mount) / (T.wagonOut - T.mount));
     setWagonGrainCount(actors.wagonGrain.length);
-    placeRider(driver, wagon, 0.34, 0.96, -1.72);
-    driverOnHorse = true;
-    holdThreshStick(driver);
-    driverHoldingStick = true;
-    showLeftGrainOnly();
-    hideCaption();
-  } else if (s < 20.3) {
+    if (s < T.wagonOut + 2.2) thoughtSpec = { person: owner, kind: "text", text: LEAVE_IT };
+  } else if (s < T.finderIn) {
+    // Nobody here: only the grain that was left.
+  } else if (s < T.find) {
     finder.visible = true;
-    finderMoving = followPath(finder, GRAIN_FINDER_IN, (s - 17.6) / 2.7);
-    showLeftGrainOnly();
-    actors.threshStick.visible = false;
-    hideCaption();
-  } else if (s < 21.6) {
+    walkAlong(finder, GRAIN_FINDER_IN, (s - T.finderIn) / (T.find - T.finderIn));
+  } else if (s < T.pick) {
     finder.visible = true;
-    finder.position.copy(GRAIN_FINDER_IN[GRAIN_FINDER_IN.length - 1]);
-    faceAlong(finder, WHEAT_LOOK.x - finder.position.x, WHEAT_LOOK.z - finder.position.z);
-    showLeftGrainOnly();
-    actors.threshStick.visible = false;
-    hideCaption();
-    thoughtWanted = true;
-  } else if (s < 23.0) {
+    standAt(finder, GRAIN_FINDER_IN);
+    turnToward(finder, WHEAT_LOOK, (s - T.find) / 0.5);
+    finder.userData.head.rotation.x = -0.35 * smooth01((s - T.find) / 0.5);
+    idleBreath(finder, s);
+    if (s > T.find + 0.35) thoughtSpec = { person: finder, kind: "text", text: KEEP_IT };
+  } else if (s < T.leave) {
     finder.visible = true;
-    finder.position.copy(GRAIN_FINDER_IN[GRAIN_FINDER_IN.length - 1]);
-    faceAlong(finder, WHEAT_LOOK.x - finder.position.x, WHEAT_LOOK.z - finder.position.z);
-    showLeftGrainOnly();
-    actors.threshStick.visible = false;
-    thoughtWanted = true;
-    showCaption();
-  } else if (s < 26.5) {
-    const u = (s - 23.0) / 3.5;
-    finder.visible = true;
-    finder.position.copy(GRAIN_FINDER_IN[GRAIN_FINDER_IN.length - 1]);
-    faceAlong(finder, WHEAT_LOOK.x - finder.position.x, WHEAT_LOOK.z - finder.position.z);
-    finder.position.y = GROUND_Y - 0.06;
-    finder.userData.armR.rotation.x = -0.55 - Math.sin(s * 6) * 0.25;
-    finder.userData.armL.rotation.x = -0.3 + Math.sin(s * 6) * 0.16;
-    actors.standingWheat.visible = false;
-    actors.threshStick.visible = false;
-    actors.takenGrain.forEach((clump) => {
-      clump.visible = false;
-    });
-    if (u < 0.18) {
-      actors.pocketBag.visible = true;
-      actors.pocketBag.scale.setScalar(0.2 + u * 3.2);
-      holdPocketBag(finder);
-      actors.leftGrain.forEach((clump) => {
-        clump.visible = true;
-        clump.scale.setScalar(1);
-        clump.position.copy(clump.userData.home);
-      });
-    } else {
-      actors.pocketBag.scale.setScalar(0.95);
-      holdPocketBag(finder);
-      const bagU = (u - 0.18) / 0.82;
-      actors.leftGrain.forEach((clump, i) => {
-        const local = Math.min(1, Math.max(0, (bagU - i * 0.08) / 0.35));
-        tmpB.copy(actors.pocketBag.position);
-        clump.visible = local < 1;
-        clump.scale.setScalar(Math.max(0.15, 1 - local * 0.7));
-        clump.position.lerpVectors(clump.userData.home, tmpB, local);
-        clump.position.y += Math.sin(local * Math.PI) * 0.32;
-      });
-    }
-    thoughtWanted = true;
-    showCaption();
-  } else if (s < 29.5) {
-    finder.visible = true;
-    finderMoving = followPath(finder, GRAIN_FINDER_OUT, (s - 26.5) / 3.0);
-    actors.pocketBag.scale.setScalar(0.95);
-    holdPocketBag(finder);
-    actors.standingWheat.visible = false;
-    actors.threshStick.visible = false;
-    actors.takenGrain.forEach((clump) => {
-      clump.visible = false;
-    });
-    actors.leftGrain.forEach((clump) => {
-      clump.visible = false;
-    });
-    thoughtWanted = true;
-    showCaption();
+    standAt(finder, GRAIN_FINDER_IN);
+    turnToward(finder, WHEAT_LOOK, 1);
+    finderPicksUp(finder, s, T.pick, T.leave);
+    gatherIntoBag(finder, actors.leftGrain, "home", (s - T.pick - 0.3) / (T.leave - T.pick - 0.6));
+    thoughtSpec = { person: finder, kind: "text", text: KEEP_IT };
   } else {
-    if (repeating) {
-      storyTime = 0;
-      captionShown = false;
-      thoughtWanted = false;
-      caption.hidden = true;
-      thought.hidden = true;
-      resetTirutzActors();
-      return;
+    actors.leftGrain.forEach((clump) => {
+      clump.visible = false;
+    });
+    if (s < T.gone) {
+      finder.visible = true;
+      finderLeaves(finder, GRAIN_FINDER_OUT, WHEAT_LOOK, s - T.leave, 0.6, T.gone - T.leave);
+      if (s < T.gone - 0.9) thoughtSpec = { person: finder, kind: "text", text: KEEP_IT };
+    } else if (s >= T.end) {
+      finishAnswer();
     }
-    resetStory();
-    return;
   }
+}
 
-  if (wagon.visible) animateWagon(wagonMoving, t);
-  if (driver.visible && !driverSitting && !driverOnHorse) {
-    walkBob(driver, t, driverMoving);
-    if (driverGathering) driver.position.y = GROUND_Y - 0.06;
-  }
-  if (finder.visible) walkBob(finder, t, finderMoving);
-  if (driverHoldingStick) holdThreshStick(driver, threshSwing);
+function armfulPoint(person, out) {
+  return person.localToWorld(out.set(0, 0.85, -0.42));
+}
+
+// Blends from the current (wagon) spot down to a point on the ground.
+function stepBetween(person, ground, u) {
+  const k = smooth01(u);
+  tmpA.copy(person.position);
+  person.position.lerpVectors(tmpA, ground, k);
+  person.position.y += Math.sin(k * Math.PI) * 0.12;
+  strideLegs(person, k * 1.2, Math.sin(k * Math.PI));
 }
 
 function updateStory(dt, t) {
@@ -1933,17 +2293,83 @@ function updateStory(dt, t) {
   }
 
   if (!paused) storyTime += dt;
-  if (activePlatform === 2) applyTirutzStory(storyTime, paused ? storyTime : t);
-  else applyStory(storyTime, paused ? storyTime : t);
+  if (activePlatform === 2) applyTirutzStory(storyTime);
+  else applyStory(storyTime);
+}
+
+// Camera focus over story time: [seconds, x, y, z, distance]. The camera slides with the
+// focus, so a viewer who orbits keeps their own angle.
+const PROOF_SHOTS = [
+  [0.7, -1.6, 1.30, 0.7, 8.6],
+  [3.4, -0.6, 1.30, 0.6, 7.8],
+  [5.4, 0.9, 1.30, 0.4, 6.6],
+  [7.2, 1.2, 1.50, 0.1, 6.8],
+  [9.6, 1.2, 1.75, -1.5, 8.2],
+  [11.6, 1.1, 1.80, -1.8, 8.8],
+  [13.4, 1.9, 1.30, 0.3, 7.4],
+  [17.2, 1.2, 1.30, 0.5, 6.2],
+  [23.6, 1.2, 1.30, 0.5, 6.0],
+  [25.5, 2.6, 1.30, 0.1, 7.4],
+];
+const ANSWER_SHOTS = [
+  [0.45, -1.4, 1.30, 0.9, 9.2],
+  [4.8, 1.3, 1.30, 0.5, 7.6],
+  [7.0, 1.0, 1.30, 0.3, 6.6],
+  [12.8, 1.4, 1.30, 0.4, 6.6],
+  [14.0, 1.2, 1.40, 0.4, 6.2],
+  [16.8, 1.4, 1.60, 0.2, 7.2],
+  [19.4, 1.3, 2.00, -1.0, 8.8],
+  [21.4, 1.3, 1.70, -1.4, 8.8],
+  [23.6, 1.7, 1.30, 0.2, 7.6],
+  [27.2, 0.9, 1.30, 0.2, 6.2],
+  [33.6, 0.9, 1.30, 0.2, 6.0],
+  [37.0, 1.4, 1.30, 0.0, 8.2],
+];
+
+function shotAt(s) {
+  const shots = activePlatform === 2 ? ANSWER_SHOTS : PROOF_SHOTS;
+  let i = shots.findIndex((shot) => shot[0] > s);
+  if (i < 0) i = shots.length;
+  const a = shots[Math.max(0, i - 1)];
+  const b = shots[Math.min(shots.length - 1, i)];
+  const k = b[0] > a[0] ? smooth01((s - a[0]) / (b[0] - a[0])) : 0;
+  const v = a.map((n, j) => THREE.MathUtils.lerp(n, b[j], k));
+  // Stand further back on tall, narrow screens.
+  const fit = Math.min(1.7, Math.max(1, 1.35 / camera.aspect));
+  return { x: v[1] + platformOriginX(), y: v[2], z: v[3], distance: v[4] * fit };
+}
+
+function followAction(dt, snap = false) {
+  if (!playing || (paused && !snap)) return;
+  const shot = shotAt(storyTime);
+  const k = snap ? 1 : 1 - Math.exp(-dt * 2.4);
+  tmpA.set(shot.x, shot.y, shot.z).sub(controls.target).multiplyScalar(k);
+  controls.target.add(tmpA);
+  camera.position.add(tmpA);
+  if (userZoomed) return;
+  tmpA.copy(camera.position).sub(controls.target);
+  const distance = tmpA.length();
+  tmpA.setLength(THREE.MathUtils.lerp(distance, shot.distance, k));
+  camera.position.copy(controls.target).add(tmpA);
 }
 
 function tick() {
   const dt = Math.min(0.05, clock.getDelta());
   const t = clock.elapsedTime;
   updateStory(dt, t);
-  if (camTween) updateCamTween(dt);
-  else controls.update();
-  updateThoughtBubble();
+  if (camTween) {
+    if (!(paused && wholeCase)) updateCamTween(dt);
+    aimSunAtActivePlatform(THREE.MathUtils.clamp(controls.target.x, 0, PLATFORM2_X));
+  } else {
+    aimSunAtActivePlatform();
+    followAction(dt);
+    controls.update();
+    // Once the camera settles, only the scene being viewed is drawn.
+    actors.platform1.visible = activePlatform === 1;
+    actors.platform2.visible = activePlatform === 2;
+  }
+  sky.position.set(camera.position.x, 0, camera.position.z);
+  updateOverlays();
   renderer.render(scene, camera);
   requestAnimationFrame(tick);
 }
@@ -1985,9 +2411,8 @@ function placeStartCamera() {
   controls.update();
 }
 
-function aimSunAtActivePlatform() {
+function aimSunAtActivePlatform(ox = platformOriginX()) {
   if (!sunLight) return;
-  const ox = platformOriginX();
   sunLight.position.set(6 + ox, 12, 5);
   sunLight.target.position.set(ox, 0, 0);
   sunLight.target.updateMatrixWorld();
@@ -2005,6 +2430,11 @@ function revealPlatform2() {
 }
 
 function switchPlatform() {
+  if (holding) {
+    bridgeToAnswer();
+    return;
+  }
+  actors.platform1.visible = true;
   resetStory({ keepCamera: true });
   if (activePlatform === 1) {
     revealPlatform2();
@@ -2013,7 +2443,6 @@ function switchPlatform() {
     activePlatform = 1;
     setIdleApples(true, 1);
   }
-  aimSunAtActivePlatform();
   updateTirutzButton();
   goToTopCamera(false);
 }
@@ -2072,7 +2501,7 @@ function init() {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.08;
 
-  camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 90);
+  camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 220);
   buildWorld();
 
   controls = new OrbitControls(camera, canvas);
@@ -2081,12 +2510,16 @@ function init() {
   controls.minDistance = 2.4;
   controls.maxDistance = 22;
   controls.target.set(0.0, 0.35, 0.0);
+  // Once the viewer zooms, stop adjusting distance for them until the next Play.
+  canvas.addEventListener("wheel", () => { userZoomed = true; }, { passive: true });
+  canvas.addEventListener("touchmove", (event) => { if (event.touches.length > 1) userZoomed = true; }, { passive: true });
   placeStartCamera();
 
   playBtn.addEventListener("click", startStory);
   pauseBtn.addEventListener("click", togglePause);
   repeatBtn.addEventListener("click", toggleRepeat);
   tirutzBtn.addEventListener("click", switchPlatform);
+  stopBtn.addEventListener("click", toggleStopAfterProof);
   resetStory();
   updateTirutzButton();
 
@@ -2110,6 +2543,7 @@ function init() {
   if (urlPaused) paused = true;
   if (playing && (urlPaused || (Number.isFinite(startT) && startT > 0))) {
     goToNormalCamera(true);
+    followAction(0, true);
   }
   updatePauseButton();
 
@@ -2120,6 +2554,16 @@ function init() {
   });
 
   window.__dierama = {
+    seek(seconds) {
+      if (!playing) startStory();
+      camTween = null;
+      storyTime = seconds;
+      updateStory(0, seconds);
+      goToNormalCamera(true);
+      followAction(0, true);
+      paused = true;
+      updatePauseButton();
+    },
     state() {
       return {
         playing,
@@ -2134,26 +2578,28 @@ function init() {
         thoughtText: thought.querySelector("p")?.textContent ?? "",
         playLabel: playBtn.textContent,
         idleVisible: actors.idleGroup.visible,
-        carrierVisible: actors.carrier.visible,
+        ownerVisible: actors.owner.visible,
+        ownerPos: actors.owner.position.toArray(),
         finderVisible: actors.finder.visible,
+        finderPos: actors.finder.position.toArray(),
         basketVisible: actors.basket.visible,
         basketPos: actors.basket.position.toArray(),
         applesVisible: storyApples.filter((apple) => apple.visible).length,
         appleY: storyApples.map((apple) => Number(apple.position.y.toFixed(3))),
         activePlatform,
+        holding,
+        wholeCase,
+        verdict: wrongStamp.hidden ? (rightStamp.hidden ? null : "right") : "wrong",
+        bridgeVisible: !bridgeCard.hidden,
         platform2Revealed,
-        thoughtWanted,
+        thoughtKind: thoughtSpec?.kind ?? null,
         wagonVisible: Boolean(actors.wagon?.visible),
         wagonPos: actors.wagon ? actors.wagon.position.toArray().map((n) => Number(n.toFixed(3))) : null,
         wagonRotY: actors.wagon ? Number(actors.wagon.rotation.y.toFixed(3)) : null,
-        driverVisible: Boolean(actors.driver?.visible),
-        driverPos: actors.driver ? actors.driver.position.toArray().map((n) => Number(n.toFixed(3))) : null,
-        grainFinderVisible: Boolean(actors.grainFinder?.visible),
         wheatVisible: Boolean(actors.standingWheat?.visible),
         leftGrainVisible: (actors.leftGrain || []).filter((clump) => clump.visible).length,
         takenGrainVisible: (actors.takenGrain || []).filter((clump) => clump.visible).length,
         wagonGrainVisible: (actors.wagonGrain || []).filter((clump) => clump.visible).length,
-        bagVisible: Boolean(actors.pocketBag?.visible),
       };
     },
   };

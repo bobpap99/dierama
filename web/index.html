@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Dierama — Scattered apples</title>
-  <link rel="stylesheet" href="./css/style.css?v=6" />
+  <link rel="stylesheet" href="./css/style.css?v=8" />
   <script type="importmap">
     {
       "imports": {
@@ -29,22 +29,54 @@
     </header>
 
     <aside class="caption" id="caption" hidden>
-      <div class="caption-meta">
-        <span>Bava Metzia 21b.6</span>
-      </div>
-      <h2>Paragraph 6</h2>
-      <p class="hebrew" dir="rtl">תָּא שְׁמַע: פֵּירוֹת מְפוּזָּרִין, הָא לָא יָדַע דִּנְפַל מִינֵּיהּ! הָא אָמַר רַב עוּקְבָא בַּר חָמָא: הָכָא בְּמַכְנַשְׁתָּא (דְּבִיזְרֵי) [דְּבֵי דָרֵי] עָסְקִינַן, דַּאֲבֵידָה מִדַּעַת הִיא.</p>
-      <p class="english">The Gemara suggests a proof from the mishna: scattered produce belongs to the finder. But the owner does not know that it fell from him, so this would treat unconscious despair as despair. The Gemara rejects that proof: Rav Ukva bar Ḥama said that here the mishna is dealing with the gathering left on the threshing floor. The owner left it knowingly, so this is a knowing loss, and this clause does not decide the dispute.</p>
+      <section id="proofText">
+        <h2>The proof <span lang="he" dir="rtl">תָּא שְׁמַע</span></h2>
+        <p class="hebrew" dir="rtl" lang="he">תָּא שְׁמַע: פֵּירוֹת מְפוּזָּרִין, הָא לָא יָדַע דִּנְפַל מִינֵּיהּ!</p>
+        <p class="english">The Gemara suggests a proof from the mishna: scattered produce belongs to the finder. But the owner does not know that it fell from him, so this would treat unconscious despair as despair.</p>
+      </section>
+      <section id="answerText" hidden>
+        <h2>The answer <span lang="he" dir="rtl">תֵּירוּץ</span></h2>
+        <p class="hebrew" dir="rtl" lang="he">הָא אָמַר רַב עוּקְבָא בַּר חָמָא: הָכָא בְּמַכְנַשְׁתָּא (דְּבִיזְרֵי) [דְּבֵי דָרֵי] עָסְקִינַן, דַּאֲבֵידָה מִדַּעַת הִיא.</p>
+        <p class="english">The Gemara rejects that proof: Rav Ukva bar Ḥama said that here the mishna is dealing with the gathering left on the threshing floor. The owner left it knowingly, so this is a knowing loss, and this clause does not decide the dispute.</p>
+      </section>
     </aside>
+
+    <div id="wrongStamp" class="stamp stamp-wrong" role="status" hidden>
+      <span class="stamp-mark" aria-hidden="true">✗</span>
+      <p><span lang="he" dir="rtl">לָאו בְּהָכִי עָסְקִינַן</span>Not the mishna’s case</p>
+    </div>
+    <div id="rightStamp" class="stamp stamp-right" role="status" hidden>
+      <span class="stamp-mark" aria-hidden="true">✓</span>
+      <p><span lang="he" dir="rtl">אֲבֵידָה מִדַּעַת</span>The mishna’s case: the owner knows</p>
+    </div>
+    <div id="bridge" class="bridge" role="status" hidden>
+      <p class="bridge-he" lang="he" dir="rtl">הָכָא בְּמַכְנַשְׁתָּא דְּבֵי דָרֵי עָסְקִינַן</p>
+      <p>Rav Ukva bar Ḥama: here we are dealing with the gathering left on the threshing floor</p>
+    </div>
 
     <div class="playbar">
       <button type="button" id="playBtn">Play</button>
       <button type="button" id="pauseBtn" disabled aria-pressed="false">Pause</button>
       <button type="button" id="repeatBtn" aria-pressed="false">↻ Repeat</button>
+      <button type="button" id="stopBtn" aria-pressed="false">■ Stop after scene 1</button>
     </div>
+
+    <div id="ownerTag" class="tag tag-owner" hidden><span lang="he" dir="rtl">בעל הבית</span> Owner</div>
+    <div id="finderTag" class="tag tag-finder" hidden><span lang="he" dir="rtl">מוצא</span> Finder</div>
 
     <div id="thought" class="thought" hidden>
       <p>can i keep it</p>
+      <svg viewBox="0 0 120 92" role="img" aria-label="The owner pictures a full basket of apples">
+        <g stroke="#5e1410" stroke-width="1.5">
+          <circle cx="38" cy="36" r="12" fill="#b42318"/><circle cx="82" cy="36" r="12" fill="#a51d16"/>
+          <circle cx="60" cy="34" r="13" fill="#7fa53a" stroke="#3f5a1c"/>
+          <circle cx="48" cy="20" r="12" fill="#c4352a"/><circle cx="72" cy="20" r="12" fill="#b42318"/>
+        </g>
+        <path d="M48 9q1-5 5-6M72 9q1-5 5-6" fill="none" stroke="#4b2f18" stroke-width="2.5" stroke-linecap="round"/>
+        <path d="M18 42h84l-12 44H30z" fill="#a8713a" stroke="#5a3519" stroke-width="3" stroke-linejoin="round"/>
+        <path d="M22 56h76M26 70h68M40 43l5 42M60 43v42M80 43l-5 42" fill="none" stroke="#6a4220" stroke-width="3"/>
+        <rect x="13" y="37" width="94" height="9" rx="4.5" fill="#7a4e28" stroke="#5a3519" stroke-width="2"/>
+      </svg>
       <span class="thought-dot thought-dot-lg"></span>
       <span class="thought-dot thought-dot-sm"></span>
     </div>
@@ -52,6 +84,6 @@
     <p class="hint">Drag to orbit · Scroll to zoom</p>
     <div id="error" hidden></div>
   </div>
-  <script type="module" src="./js/main.js?v=23"></script>
+  <script type="module" src="./js/main.js?v=25"></script>
 </body>
 </html>
